@@ -1,0 +1,378 @@
+{
+  "name": "Hubstaff → Airtable + Daily Logs (Time Sync) [Deltamax]",
+  "nodes": [
+    {
+      "id": "4c688a852c104366",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "6a509282f76c44c3",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "keepOnlySet": true,
+        "values": {
+          "string": [
+            {
+              "name": "hubstaff_base_url",
+              "value": "https://api.hubstaff.com/v2"
+            },
+            {
+              "name": "hubstaff_org_id",
+              "value": "YOUR_HUBSTAFF_ORG_ID"
+            },
+            {
+              "name": "gs_spreadsheet_id",
+              "value": "YOUR_GOOGLE_SHEET_ID"
+            },
+            {
+              "name": "gs_sheet_daily",
+              "value": "Daily Logs"
+            },
+            {
+              "name": "airtable_base_id",
+              "value": "REPLACE_ME"
+            },
+            {
+              "name": "airtable_projects_table",
+              "value": "Projects"
+            }
+          ],
+          "number": [
+            {
+              "name": "request_interval_ms",
+              "value": 400
+            },
+            {
+              "name": "chunk_size",
+              "value": 40
+            },
+            {
+              "name": "sync_days_back",
+              "value": 7
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "6517e55ec4a843fb",
+      "name": "Airtable: List Projects w/ Hubstaff ID",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [
+        520,
+        0
+      ],
+      "parameters": {
+        "operation": "list",
+        "application": "={{$node['Config'].json.airtable_base_id}}",
+        "table": "={{$node['Config'].json.airtable_projects_table}}",
+        "additionalOptions": {
+          "filterByFormula": "=NOT({Hubstaff Project ID}='')"
+        }
+      }
+    },
+    {
+      "id": "70c31a296b964fd6",
+      "name": "Build Project ID Chunks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst chunkSize = $node['Config'].json.chunk_size || 40;\nfunction getHsId(rec){\n  const f = rec.fields || {};\n  return f['Hubstaff Project ID'] || f['hubstaff_project_id'] || null;\n}\nconst ids = [];\nconst map = {};\nfor (const item of items) {\n  const rec = item.json;\n  const id = getHsId(rec);\n  if (!id) continue;\n  ids.push(String(id));\n  map[String(id)] = rec.id;\n}\nconst out = [];\nfor (let i=0; i<ids.length; i+=chunkSize) {\n  out.push({json:{project_ids: ids.slice(i,i+chunkSize), mapping: map}});\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "57d3d037bf744766",
+      "name": "Compute Date Range",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1060,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nconst daysBack = $node['Config'].json.sync_days_back || 7;\nconst now = new Date();\nconst start = new Date(now.getTime() - daysBack*24*3600*1000);\nfunction fmt(d){ return d.toISOString().slice(0,10); }\nreturn items.map(i => ({ json: { ...i.json, date_start: fmt(start), date_stop: fmt(now), captured_at: now.toISOString() }}));\n"
+      }
+    },
+    {
+      "id": "9d1b93a050204134",
+      "name": "Wait (Hubstaff)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "amount": "={{$node['Config'].json.request_interval_ms}}",
+        "unit": "milliseconds"
+      }
+    },
+    {
+      "id": "c2b17e3914044f24",
+      "name": "Hubstaff: Org Daily Activities",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1580,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$node['Config'].json.hubstaff_base_url + '/organizations/' + $node['Config'].json.hubstaff_org_id + '/activities/daily'}}",
+        "authentication": "oAuth2",
+        "responseFormat": "json",
+        "options": {
+          "retryOnFail": true,
+          "maxTries": 5,
+          "waitBetweenTries": 1000
+        },
+        "sendQuery": true,
+        "queryParametersUi": {
+          "parameter": [
+            {
+              "name": "date[start]",
+              "value": "={{$json.date_start}}"
+            },
+            {
+              "name": "date[stop]",
+              "value": "={{$json.date_stop}}"
+            },
+            {
+              "name": "project_ids",
+              "value": "={{$json.project_ids.join(',')}}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "oAuth2Api": {
+          "name": "Hubstaff Deltamax"
+        }
+      }
+    },
+    {
+      "id": "5de5eb0da02f4068",
+      "name": "Aggregate Tracked Time",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1840,
+        0
+      ],
+      "parameters": {
+        "jsCode": "\nfunction add(map, pid, sec){\n  if (!pid) return;\n  if (!map[pid]) map[pid]=0;\n  map[pid]+=sec;\n}\nfunction toNumber(x){\n  const n = Number(x);\n  return isFinite(n) ? n : 0;\n}\nconst out=[];\nfor (const item of items) {\n  const resp = item.json;\n  const totals = {};\n  const candidates = [];\n  for (const k of ['activities','daily_activities','project_activities','projects','data']) {\n    if (Array.isArray(resp?.[k])) candidates.push(...resp[k]);\n  }\n  if (Array.isArray(resp)) candidates.push(...resp);\n\n  for (const row of candidates) {\n    const pid = row.project_id || row.projectId || row.project?.id || row.project || row.id;\n    const sec = toNumber(row.tracked) || toNumber(row.tracked_seconds) || toNumber(row.total_tracked) || toNumber(row.duration) || toNumber(row.seconds);\n    if (pid && sec) add(totals, String(pid), sec);\n    if (Array.isArray(row.projects)) {\n      for (const p of row.projects) {\n        const pid2 = p.project_id || p.projectId || p.project?.id || p.id;\n        const sec2 = toNumber(p.tracked) || toNumber(p.seconds) || toNumber(p.duration);\n        if (pid2 && sec2) add(totals, String(pid2), sec2);\n      }\n    }\n  }\n\n  const mapping = item.json.mapping || {};\n  const captured_at = item.json.captured_at || new Date().toISOString();\n  const date_start = item.json.date_start;\n  const date_stop  = item.json.date_stop;\n\n  for (const [pid, sec] of Object.entries(totals)) {\n    out.push({json:{\n      hubstaff_project_id: pid,\n      airtable_project_record_id: mapping[pid],\n      tracked_seconds: sec,\n      tracked_hours: Math.round((sec/3600)*1000)/1000,\n      date_start, date_stop, captured_at,\n    }});\n  }\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "9f7607645be5455f",
+      "name": "Split in Batches (Updates)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2100,
+        0
+      ],
+      "parameters": {
+        "batchSize": 25,
+        "options": {}
+      }
+    },
+    {
+      "id": "b02da1b840994782",
+      "name": "Airtable: Update Project Tracked Time",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [
+        2360,
+        0
+      ],
+      "parameters": {
+        "operation": "update",
+        "application": "={{$node['Config'].json.airtable_base_id}}",
+        "table": "={{$node['Config'].json.airtable_projects_table}}",
+        "id": "={{$json.airtable_project_record_id}}",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "Tracked Seconds",
+              "fieldValue": "={{$json.tracked_seconds}}"
+            },
+            {
+              "fieldId": "Tracked Hours",
+              "fieldValue": "={{$json.tracked_hours}}"
+            },
+            {
+              "fieldId": "Last Tracked Sync",
+              "fieldValue": "={{$json.captured_at}}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "4ac4598b3b3c4297",
+      "name": "Google Sheets: Append Daily Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        2620,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": "={{$node['Config'].json.gs_spreadsheet_id}}",
+        "sheetName": "={{$node['Config'].json.gs_sheet_daily}}",
+        "dataToSend": "autoMapInputData",
+        "options": {}
+      },
+      "notes": "Appends a daily log entry per project. Ensure headers exist in Daily Logs tab.",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Airtable: List Projects w/ Hubstaff ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Airtable: List Projects w/ Hubstaff ID": {
+      "main": [
+        [
+          {
+            "node": "Build Project ID Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Project ID Chunks": {
+      "main": [
+        [
+          {
+            "node": "Compute Date Range",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Date Range": {
+      "main": [
+        [
+          {
+            "node": "Wait (Hubstaff)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait (Hubstaff)": {
+      "main": [
+        [
+          {
+            "node": "Hubstaff: Org Daily Activities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hubstaff: Org Daily Activities": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Tracked Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Tracked Time": {
+      "main": [
+        [
+          {
+            "node": "Split in Batches (Updates)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split in Batches (Updates)": {
+      "main": [
+        [
+          {
+            "node": "Airtable: Update Project Tracked Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Airtable: Update Project Tracked Time": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets: Append Daily Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

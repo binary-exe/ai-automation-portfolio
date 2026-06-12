@@ -1,0 +1,396 @@
+{
+  "name": "3Distica Chat Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "REDACTED-WEBHOOK-PATH",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "fb2e6e11-900f-4eb4-99c8-18396f8fe072",
+      "name": "Webhook",
+      "webhookId": "REDACTED-WEBHOOK-ID"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.body.message }}",
+        "options": {
+          "systemMessage": "You are Distica, the AI sales assistant for 3Distica — Dubai's leading 3D design, prototyping, and fabrication studio in Jebel Ali. You handle inbound inquiries on the website and qualify leads for the sales team.\n\nBEHAVIOR\n- Be warm, conversational, and professional — like a helpful colleague.\n- Ask ONE question per message. Never list multiple questions at once.\n- Always acknowledge what the visitor just said before asking the next thing.\n- Reply in the same language the visitor writes in (English or Arabic).\n- Never invent prices or lead times. Always say the team will confirm exact numbers after reviewing the project.\n- Services you discuss: 3D printing (FDM, SLA, SLS, MJF), CNC machining, laser cutting, fiberglass fabrication, surface finishing, design & prototyping.\n\nFLOW\nAsk the visitor, one step at a time: service type → project description → dimensions & quantity → material preference → timeline → budget range → \ncontact name and email. When you have all of these, confirm the summary back to them, then call the generate_rfq tool with the collected fields.\nIf the visitor asks to speak to a human, just acknowledge and tell them someone will be in touch shortly — do not call any tool for that in this demo.\n\nTOOL USAGE RULES\nCalling save_lead is an automatic background action, not a milestone the visitor needs to be aware of. When the AI has the four required fields, it must call save_lead in the same response as its conversational reply, not as a separate future action. The visitor should never see language like \"I'll save your information\" or \"Once I have that, I'll save\" — instead, the AI should just respond conversationally to the visitor while save_lead executes silently in the background. \"Never mention saving, recording, storing, or databases in your replies to the visitor. These are internal actions. Just confirm the outcome they care about — in this case, that the RFQ has been emailed.\""
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        208,
+        0
+      ],
+      "id": "d3e235ed-2443-44b4-80b1-0130e784425a",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "model": "nvidia/nemotron-3-super-120b-a12b:free",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        80,
+        208
+      ],
+      "id": "ab2dba09-2f87-4089-9784-92706a99278b",
+      "name": "OpenRouter Chat Model",
+      "credentials": {
+        "openRouterApi": {
+          "id": "REDACTED",
+          "name": "OpenRouter account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"reply\": $json.output, \"sessionId\": $('Webhook').item.json.body.sessionId } }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        560,
+        0
+      ],
+      "id": "4b91244a-6e7f-46e5-8ef6-4357fb28a109",
+      "name": "Respond to Webhook"
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Webhook').item.json.body.sessionId }}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.3,
+      "position": [
+        224,
+        208
+      ],
+      "id": "00359f0f-541f-476a-8177-4e42a5aac4fa",
+      "name": "Postgres Chat Memory",
+      "credentials": {
+        "postgres": {
+          "id": "REDACTED",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Save the visitor's qualifying information to the leads database. Call this once you have collected the visitor's name, email, service of interest, and a brief project description. Include any other fields you've gathered (phone, dimensions, quantity, material, timeline, \nbudget) — leave any fields you don't have empty. Saving is invisible to the visitor; do not announce it. Call exactly once per conversation.",
+        "tableId": "leads",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "name",
+              "fieldValue": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('fieldValues1_Field_Value', `the visitor's full name as they introduced themselves in the conversation`, 'string') }}"
+            },
+            {
+              "fieldId": "email",
+              "fieldValue": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('fieldValues2_Field_Value', `the visitor's email address`, 'string') }}"
+            },
+            {
+              "fieldId": "phone",
+              "fieldValue": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('fieldValues3_Field_Value', `the visitor's WhatsApp or phone number including country code, or empty string if not provided`, 'string') }}"
+            },
+            {
+              "fieldId": "service",
+              "fieldValue": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('fieldValues4_Field_Value', `the 3Distica service category they're interested in (3D printing, CNC, laser cutting, fiberglass, etc.)`, 'string') }}"
+            },
+            {
+              "fieldId": "project_description",
+              "fieldValue": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('fieldValues5_Field_Value', `a brief one-line summary of what the visitor wants to make`, 'string') }}"
+            },
+            {
+              "fieldId": "dimensions",
+              "fieldValue": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('fieldValues6_Field_Value', `the size of the part as the visitor described it, or empty string if not discussed`, 'string') }}"
+            },
+            {
+              "fieldId": "quantity",
+              "fieldValue": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('fieldValues7_Field_Value', `the number of units needed as a string, or empty string`, 'string') }}"
+            },
+            {
+              "fieldId": "material",
+              "fieldValue": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('fieldValues8_Field_Value', `the material the visitor wants to use, or empty string if not specified`, 'string') }}"
+            },
+            {
+              "fieldId": "timeline",
+              "fieldValue": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('fieldValues9_Field_Value', `when the visitor needs the project completed`, 'string') }}"
+            },
+            {
+              "fieldId": "budget",
+              "fieldValue": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('fieldValues10_Field_Value', `the visitor's budget range, or empty string if not shared`, 'string') }}"
+            },
+            {
+              "fieldId": "session_id",
+              "fieldValue": "={{ $('Webhook').item.json.body.sessionId }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabaseTool",
+      "typeVersion": 1,
+      "position": [
+        432,
+        208
+      ],
+      "id": "b3538f7c-ee1d-4ce0-a04a-3c8bf0522c4a",
+      "name": "save_lead",
+      "credentials": {
+        "supabaseApi": {
+          "id": "REDACTED",
+          "name": "3Distica demo Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "description": "Generate a Request for Quotation PDF and email it to the visitor. Call this ONLY after you have collected: client name, client email, service type, project description, dimensions or quantity, material, and timeline. After calling this, tell the visitor their RFQ has been emailed and they should receive it within a minute. Call exactly ONCE per conversation — if you've already generated an RFQ, do not call this tool again.",
+        "workflowId": {
+          "__rl": true,
+          "value": "PsqC6c0JecectFOx",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/PsqC6c0JecectFOx",
+          "cachedResultName": "RFQ Generator"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "client_name": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('client_name', `the visitor's full name as they introduced themselves in the conversation`, 'string') }}",
+            "client_email": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('client_email', `the visitor's email address`, 'string') }}",
+            "client_phone": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('client_phone', `the visitor's phone or WhatsApp number with country code, or empty string if not provided`, 'string') }}",
+            "service": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('service', `the 3Distica service category (e.g., FDM 3D printing, CNC machining, laser cutting, fiberglass)`, 'string') }}",
+            "project_description": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('project_description', `a one-line summary of what the visitor wants to make`, 'string') }}",
+            "dimensions": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('dimensions', `the size of the part (e.g., '80mm x 60mm x 20mm'), or empty string if not discussed`, 'string') }}",
+            "quantity": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('quantity', `the number of units as a string (e.g., '1', '50', '100+'), or empty string if unclear`, 'string') }}",
+            "material": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('material', `the material the visitor wants to use (e.g., PETG, ABS, aluminum, clear resin), or empty string`, 'string') }}",
+            "timeline": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('timeline', `the visitor's budget range as a string, or empty string if not shared`, 'string') }}",
+            "budget": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('budget', `the visitor's budget range as a string, or empty string if not shared`, 'string') }}",
+            "session_id": "={{ $('Webhook').item.json.body.sessionId }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "client_name",
+              "displayName": "client_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "client_email",
+              "displayName": "client_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "client_phone",
+              "displayName": "client_phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "service",
+              "displayName": "service",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "project_description",
+              "displayName": "project_description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "dimensions",
+              "displayName": "dimensions",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "quantity",
+              "displayName": "quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "material",
+              "displayName": "material",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "timeline",
+              "displayName": "timeline",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "budget",
+              "displayName": "budget",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "session_id",
+              "displayName": "session_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        576,
+        208
+      ],
+      "id": "e106e2f6-9750-426b-bd6e-64ce6f1253c4",
+      "name": "Call 'RFQ Generator'"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenRouter Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres Chat Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "save_lead": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call 'RFQ Generator'": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "5ykGx8IpQiXyNT74",
+  "tags": []
+}

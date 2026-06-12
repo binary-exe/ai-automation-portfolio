@@ -1,0 +1,241 @@
+{
+  "name": "RFQ Generator",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "client_name"
+            },
+            {
+              "name": "client_email"
+            },
+            {
+              "name": "client_phone"
+            },
+            {
+              "name": "service"
+            },
+            {
+              "name": "project_description"
+            },
+            {
+              "name": "dimensions"
+            },
+            {
+              "name": "quantity"
+            },
+            {
+              "name": "material"
+            },
+            {
+              "name": "timeline"
+            },
+            {
+              "name": "budget"
+            },
+            {
+              "name": "session_id"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "d4e4cc2b-cfe8-4121-a331-afc2507e147a",
+      "name": "When Executed by Another Workflow"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bdc7aa5d-4774-48f1-bd1b-711a3c18fd44",
+              "name": "rfq_number",
+              "value": "=3D-RFQ-{{ $now.format('yyyyMMdd') }}-{{ Math.floor(Math.random() * 10000).toString().padStart(4, '0') }}",
+              "type": "string"
+            },
+            {
+              "id": "30ac4709-d0e6-49b5-83a2-33e8b4eb5bd0",
+              "name": "generated_at",
+              "value": "={{ $now.format('MMMM d, yyyy \\'at\\' HH:mm') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        208,
+        0
+      ],
+      "id": "ba219238-77ed-4e57-9aa2-98cfc616deb8",
+      "name": "Edit Fields"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.pdfmonkey.io/api/v1/documents",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"document\": {\n    \"document_template_id\": \"YOUR_PDFMONKEY_TEMPLATE_ID\",\n    \"status\": \"pending\",\n    \"payload\": {\n      \"rfq_number\": \"{{ $json.rfq_number }}\",\n      \"generated_at\": \"{{ $json.generated_at }}\",\n      \"client_name\": \"{{ $json.client_name }}\",\n      \"client_email\": \"{{ $json.client_email }}\",\n      \"client_phone\": \"{{ $json.client_phone }}\",\n      \"service\": \"{{ $json.service }}\",\n      \"project_description\": \"{{ $json.project_description }}\",\n      \"dimensions\": \"{{ $json.dimensions }}\",\n      \"quantity\": \"{{ $json.quantity }}\",\n      \"material\": \"{{ $json.material }}\",\n      \"timeline\": \"{{ $json.timeline }}\",\n      \"budget\": \"{{ $json.budget }}\"\n    },\n    \"meta\": {\n      \"_filename\": \"3Distica-RFQ-{{ $json.rfq_number }}.pdf\"\n    }\n  }\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        416,
+        0
+      ],
+      "id": "d6193e89-a4bf-40b3-b954-1a233cbfc95f",
+      "name": "HTTP Request",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REDACTED",
+          "name": "PDFMonkey API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 15
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        624,
+        0
+      ],
+      "id": "384bf2a0-5261-4e14-9e23-7ea9ea928d8e",
+      "name": "Wait",
+      "webhookId": "REDACTED-WEBHOOK-ID"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.pdfmonkey.io/api/v1/documents/{{ $('HTTP Request').item.json.document.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        832,
+        0
+      ],
+      "id": "09f35d7b-ba0a-4eb3-9adf-e4e9e31aaea5",
+      "name": "HTTP Request1",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REDACTED",
+          "name": "PDFMonkey API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('When Executed by Another Workflow').item.json.client_email }}",
+        "subject": "=Your 3Distica RFQ {{ $('Edit Fields').item.json.rfq_number }} is ready",
+        "message": "=<p>Hi {{ $('When Executed by Another Workflow').item.json.client_name }},</p>  <p>Thank you for your inquiry with 3Distica. Your Request for Quotation is ready — you can download it using the button below:</p>  <p style=\"margin: 24px 0;\">   <a href=\"{{ $json.document.download_url }}\"       style=\"background:#007d7d;color:white;padding:12px 24px;border-radius:6px;text-decoration:none;display:inline-block;font-family:sans-serif;font-weight:500;\">     Download your RFQ PDF   </a> </p>  <p>Our production team will review your specifications and respond within 24 hours with a detailed quote, including precise pricing, lead times, and any clarifying questions.</p>  <p>If you need to adjust any details or have questions in the meantime, just reply to this email and we'll take care of it.</p>  <p>Looking forward to working with you.</p>  <p>   — The 3Distica team<br>   Jebel Ali, Dubai, UAE<br>   <a href=\"https://www.3distica.com\" style=\"color:#007d7d;\">3distica.com</a> </p>",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "3Distica"
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1040,
+        0
+      ],
+      "id": "e29d8f90-c541-485c-ba21-2e9b863a803d",
+      "name": "Send a message",
+      "webhookId": "REDACTED-WEBHOOK-ID",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REDACTED",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request1": {
+      "main": [
+        [
+          {
+            "node": "Send a message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "PsqC6c0JecectFOx",
+  "tags": []
+}

@@ -1,0 +1,2440 @@
+{
+  "name": "🚀 AetherFlow Multi-Agent Lead Pipeline v3 (True Agents)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "# AetherFlow v3 — TRUE AGENTS with Tools, Memory, and Output Parsers\n\n## What's new in v3\n- **Agent 1, 2, 3 are true n8n AI Agents** (`@n8n/n8n-nodes-langchain.agent`)\n  - Each has: chat model + window memory + tools + structured output parser\n- **Tools wired to agents:**\n  - Agent 1: HTTP Request tool (fetch homepage dynamically)\n  - Agent 2: Airtable tool (read Segments table, read prior emails)\n  - Agent 3: Airtable tool (read lead history)\n- **Memory scoped per-lead** (sessionKey = recordId) so retries have context\n- **Output parsers** enforce JSON schema at the agent level — no flaky regex fallbacks\n- **Scraper extraction stays a chain** (pure extraction, no tools/memory needed)\n\n## Architecture\n- **Scraper (pipeline):** Daily 02:00 UTC → rotates 6 segments → Apify → chainLlm extracts → native Airtable dedup+create\n- **Agent 1 (Qualifier):** Every 15 min → per-lead agent invocation with homepage-fetch tool\n- **Agent 2 (Composer):** Every 30 min → per-lead agent with Segments lookup + prior-email tools\n- **Agent 3 (Responder):** Gmail trigger → per-reply agent with lead-history tool + thread memory\n\n## Credentials\n- `Gmail account` (gmailOAuth2) — REDACTED\n- `Airtable Personal Access Token account` — REDACTED\n- `OpenRouter account` — REDACTED\n- `Apify account` — REDACTED\n\n## Airtable tables needed\n1. **Leads** (existing) — add blueprint fields incl. `segment` single-select\n2. **Segments** — static lookup, 1 row per segment (Agent 2's tool reads this)\n3. **Suppression** — email/domain suppression\n4. **Errors** — failure log\n\n## Pre-flight checklist\n1. Populate Airtable `Segments` table with rows for shopify_dtc, b2b_saas,\n   coach_consultant, b2b_agency, local_service, other. Columns: segment_id,\n   voice, top_pains, subject_style, first_email_hook, good_offer_examples.\n2. Buy 2 secondary domains + Google Workspace (NOT aetherflow.tech for sending)\n3. SPF/DKIM/DMARC verified at mail-tester.com (10/10)\n4. Warm inboxes 14 days via Smartlead before activating Agent 2\n5. Keep auto_send=FALSE on all leads for first 50 sends and 20 replies\n6. Activate workflow, monitor Errors table\n\n## Cost note on agents vs chains\nAgents make multiple LLM calls per task (one for reasoning, one per tool call,\none for final answer). At 50 leads/day: Agent 2 ~2-3 calls each = 100-150\npaid calls/day = ~$15-25/month on DeepSeek. Agent 1 uses free tier. Agent 3\nruns on replies only (~5/day). Total: ~$30-40/month LLM costs.\n",
+        "height": 820,
+        "width": 640,
+        "color": 7
+      },
+      "id": "2d2a9dc3-e270-420e-995c-0ab0a13d4fad",
+      "name": "README — Setup guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -720,
+        -400
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 🔍 Workflow 0 — Scraper (batch pipeline)\nDaily 02:00 UTC → rotate 6 segments → Apify → LLM extraction chain → native Airtable dedup+create\nExtraction is a CHAIN not an agent — it's pure structured extraction, no tools needed.",
+        "height": 160,
+        "width": 500,
+        "color": 4
+      },
+      "id": "c2bca845-1977-499b-b4e9-b83dc4713db0",
+      "name": "Sticky-04f0f9",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -220
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24,
+              "triggerAtHour": 2
+            }
+          ]
+        }
+      },
+      "id": "e5b6c18d-b0dd-4b7d-a765-ad944c01dc8f",
+      "name": "Daily 2AM Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const day = new Date().getDay();\nconst plan = {\n  0: { segment: 'shopify_dtc',      query: '\"Shopify store\" OR \"DTC brand\" founder OR CEO email',        region: 'United States',  max: 15 },\n  1: { segment: 'shopify_dtc',      query: '\"Shopify store\" OR \"DTC brand\" founder OR CEO email',        region: 'United States',  max: 15 },\n  2: { segment: 'b2b_saas',         query: '\"B2B SaaS\" OR \"SaaS startup\" founder OR CEO email',          region: 'United States',  max: 15 },\n  3: { segment: 'coach_consultant', query: 'coach OR consultant OR \"course creator\" founder email',      region: 'United States',  max: 15 },\n  4: { segment: 'b2b_agency',       query: '\"marketing agency\" OR \"design agency\" founder OR CEO email', region: 'United Kingdom', max: 15 },\n  5: { segment: 'local_service',    query: '\"med spa\" OR \"dental clinic\" OR \"home service\" owner email', region: 'United States',  max: 15 },\n  6: { segment: 'local_service',    query: '\"real estate agency\" OR \"property management\" owner email',  region: 'Canada',         max: 15 },\n};\nconst p = plan[day];\nreturn [{ json: { segment: p.segment, searchQuery: p.query, region: p.region, max_leads: p.max } }];"
+      },
+      "id": "2e73d877-576c-49c8-9865-d741afd6ea14",
+      "name": "Rotate Segment by Day",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "Run actor and get dataset",
+        "actorId": {
+          "__rl": true,
+          "value": "YOUR_APIFY_ACTOR_ID",
+          "mode": "list",
+          "cachedResultName": "RAG Web Browser (apify/rag-web-browser)",
+          "cachedResultUrl": "https://console.apify.com/actors/YOUR_APIFY_ACTOR_ID/input"
+        },
+        "customBody": "={{ JSON.stringify({ query: $json.searchQuery + ' ' + $json.region, maxResults: $json.max_leads, outputFormats: ['text'] }) }}",
+        "timeout": 180000,
+        "memory": 8192
+      },
+      "id": "aece3baf-6194-4ab8-936b-d4b7fbc46d1c",
+      "name": "Apify — Run Scraper",
+      "type": "@apify/n8n-nodes-apify.apify",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "apifyApi": {
+          "id": "REDACTED",
+          "name": "Apify account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "85648ffe-852c-4a85-9540-e42e2ebf40c1",
+      "name": "Split Scraped Pages",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Extract one lead from this page. Return ONLY valid JSON.\n\nPage URL: {{ $json.searchResult.url }}\nPage text (first 4000 chars): {{ ($json.text || '').substring(0, 4000) }}\n\nSchema: {\"company\": \"...\", \"domain\": \"...\", \"website\": \"...\", \"first_name\": \"...\", \"last_name\": \"...\", \"email\": \"...\", \"title\": \"...\", \"country\": \"...\"}\n\nRules:\n- Reject generic mailboxes (info@, contact@, hello@): return {\"_skip\": true, \"reason\": \"...\"}\n- Pick highest-ranking decision-maker if multiple\n- If no usable lead: return {\"_skip\": true, \"reason\": \"...\"}",
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You are a precise B2B lead extractor. Return ONLY valid JSON."
+            }
+          ]
+        },
+        "batching": {}
+      },
+      "id": "50c17e62-8538-4d2d-99c9-93291eeac259",
+      "name": "Extract Lead — Chain",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        880,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "model": "nvidia/nemotron-3-super-120b-a12b:free",
+        "options": {
+          "maxTokens": 2000,
+          "responseFormat": "json_object",
+          "temperature": 0.1
+        }
+      },
+      "id": "a4d9f5d5-2d93-4a8d-9c2f-8bd12a85d57c",
+      "name": "Scraper — Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        880,
+        100
+      ],
+      "credentials": {
+        "openRouterApi": {
+          "id": "REDACTED",
+          "name": "OpenRouter account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "function parseJson(v) {\n  if (!v) return null;\n  if (typeof v === 'object') return v;\n  try { return JSON.parse(String(v).trim()); } catch(e) {\n    const m = String(v).match(/\\{[\\s\\S]*\\}/);\n    if (m) try { return JSON.parse(m[0]); } catch(_){}\n    return null;\n  }\n}\nfunction normDomain(v) {\n  if (!v) return '';\n  let s = String(v).toLowerCase().trim();\n  if (!/^https?:\\/\\//.test(s)) s = 'https://' + s;\n  try { return new URL(s).hostname.replace(/^www\\./, ''); }\n  catch(e) { return String(v).toLowerCase().replace(/^https?:\\/\\//i, '').replace(/^www\\./, '').split('/')[0]; }\n}\nconst raw = $json.output ?? $json.text ?? $json.response ?? $json;\nconst parsed = parseJson(raw) || (typeof raw === 'object' ? raw : {});\nif (parsed._skip) return [{ json: { _skip: true, skip_reason: parsed.reason || 'extractor_skip' } }];\nconst email = String(parsed.email || '').trim().toLowerCase();\nconst domain = normDomain(parsed.domain || parsed.website);\nconst company = String(parsed.company || '').trim();\nif (!email || !email.includes('@') || !company) return [{ json: { _skip: true, skip_reason: 'missing_required_fields' } }];\nconst generic = ['info@','contact@','hello@','support@','sales@','admin@','noreply@','no-reply@'];\nif (generic.some(g => email.startsWith(g))) return [{ json: { _skip: true, skip_reason: 'generic_mailbox' } }];\nconst now = new Date().toISOString();\nconst segment = $('Rotate Segment by Day').first().json.segment;\nreturn [{\n  json: {\n    company, domain,\n    website: parsed.website || ('https://' + domain),\n    first_name: String(parsed.first_name || '').trim(),\n    last_name: String(parsed.last_name || '').trim(),\n    email, title: String(parsed.title || '').trim(),\n    country: String(parsed.country || $('Rotate Segment by Day').first().json.region || '').trim(),\n    segment, source: 'apify_daily', scraped_at: now,\n    status: 'New', created_at: now, updated_at: now,\n    _skip: false,\n  }\n}];"
+      },
+      "id": "a7b726fa-8b90-4e68-9a6a-ad033da28b49",
+      "name": "Normalize & Prepare Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1ed84382-e6a5-4e8c-af3b-cd33f1cdd28a",
+              "leftValue": "={{ $json._skip }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notTrue"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7775cbcb-c7a1-4cf2-84ef-cf93dac31a0c",
+      "name": "Skip Invalid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "filterByFormula": "={{ 'LOWER({email})=\"' + $json.email + '\"' }}",
+        "options": {}
+      },
+      "id": "a49ad267-e6aa-4c37-9076-1f266ad7c857",
+      "name": "Dedup — Search Existing",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        1540,
+        -80
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const found = $input.all();\nconst lead = $('Normalize & Prepare Lead').item.json;\nif (found.length > 0 && found[0].json && found[0].json.id) return [{ json: { _skip: true, skip_reason: 'duplicate', email: lead.email } }];\nreturn [{ json: { ...lead } }];"
+      },
+      "id": "007efe51-02a5-443a-85b3-e863ccb0f12f",
+      "name": "Is Duplicate?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3e82d494-1097-41e3-b584-251d33d3c8d7",
+              "leftValue": "={{ $json._skip }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notTrue"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ed165d55-f405-4376-97e0-9a43a03c50ad",
+      "name": "Not Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "company": "={{ $json.company }}",
+            "domain": "={{ $json.domain }}",
+            "website": "={{ $json.website }}",
+            "first_name": "={{ $json.first_name }}",
+            "last_name": "={{ $json.last_name }}",
+            "email": "={{ $json.email }}",
+            "title": "={{ $json.title }}",
+            "country": "={{ $json.country }}",
+            "segment": "={{ $json.segment }}",
+            "source": "={{ $json.source }}",
+            "scraped_at": "={{ $json.scraped_at }}",
+            "status": "New",
+            "created_at": "={{ $json.created_at }}",
+            "updated_at": "={{ $json.updated_at }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "0e6e7073-f218-458e-8340-dbc0efbf1710",
+      "name": "Create New Lead",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        2200,
+        -80
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "9f5afe9c-bdcd-4f87-8381-3eddcb3453bd",
+      "name": "Scraper — Wait Between",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        -80
+      ],
+      "webhookId": "REDACTED-WEBHOOK-ID"
+    },
+    {
+      "parameters": {
+        "content": "## 🧠 Agent 1 — Qualifier (TRUE AGENT)\n- Chat model: OpenRouter Nemotron (free)\n- Memory: window buffer, sessionKey = recordId\n- Tool: HTTP Request (fetches homepage on demand)\n- Output parser: structured JSON (segment, score, persona, angle, proceed)\nAgent decides whether to fetch the homepage, based on how much info it already has.",
+        "height": 200,
+        "width": 500,
+        "color": 5
+      },
+      "id": "a4ecf54e-a02d-4bda-940a-019a2003e9c5",
+      "name": "Sticky-f4fe09",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "98a6b3ec-8a85-4c1a-bcf0-0ccd5a5dcb8d",
+      "name": "Agent1 — Every 15min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        740
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "filterByFormula": "={status}='New'",
+        "limit": 10,
+        "options": {}
+      },
+      "id": "333ab000-4a88-463b-8251-339c90c609c9",
+      "name": "Agent1 — Fetch New",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        220,
+        740
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2289a43b-1a4a-46f5-b4c9-21fa29a6c3da",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e03746bd-7783-408b-b0a8-2162aa3b2b5b",
+      "name": "Agent1 — Any New?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        740
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "reset": false,
+          "batchSize": 1
+        }
+      },
+      "id": "44ca0675-a18d-4470-8ec4-66f0f99d6e22",
+      "name": "Agent1 — Batch",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        660,
+        740
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Qualify this lead and classify its segment.\n\nLead data (already in Airtable):\n- recordId: {{ $json.id }}\n- company: {{ $json.company || 'Unknown' }}\n- domain: {{ $json.domain || '' }}\n- website: {{ $json.website || '' }}\n- first_name: {{ $json.first_name || '' }}\n- last_name: {{ $json.last_name || '' }}\n- title: {{ $json.title || '' }}\n- country: {{ $json.country || '' }}\n- initial segment guess from scraper: {{ $json.segment || 'unknown' }}\n\nIf the domain/title/company signal is strong enough, you can score directly.\nIf you need more signal, use the fetch_homepage tool to GET the company's homepage (pass the website URL). Only fetch once.\n\nScore 1-10, classify segment, produce angle/pain. Return your answer matching the output schema.",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are AetherFlow's lead qualifier. AetherFlow is an AI automation agency targeting six segments:\n1. shopify_dtc — Shopify/DTC brands, $50K-$500K/mo, 3-25 employees\n2. b2b_saas — B2B SaaS, 5-50 employees, seed to Series A\n3. coach_consultant — Coaches, consultants, course creators, $100K+/yr\n4. b2b_agency — Marketing/design/dev agencies, 5-30 employees\n5. local_service — Med spas, dental, home services, real estate (local)\n6. other — Doesn't fit any above (500+ employees, gov, nonprofit, etc.)\n\nSegment signals:\n- shopify_dtc: e-commerce, product catalog, Shopify footer, physical products\n- b2b_saas: software product, pricing tiers, free trial, API/platform language\n- coach_consultant: personal brand, course/coaching offers, \"work with me\"\n- b2b_agency: \"services\", client logos, case studies\n- local_service: single physical location, booking, local reviews\n\nRules:\n- segment='other' OR 500+ employees OR is-itself-AI-agency → proceed=false\n- Most leads 4-6. Reserve 8+ for truly great fits.\n- NEVER fabricate. If no signal available, score ≤5 with short angle.\n- Use the fetch_homepage tool sparingly — only when title/company alone aren't enough.\n\nAlways return your final answer matching the structured schema.",
+          "maxIterations": 4,
+          "returnIntermediateSteps": false
+        }
+      },
+      "id": "d6d62971-4835-4d13-bcf8-c8f481655a1e",
+      "name": "Agent 1 — Qualifier",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.1,
+      "position": [
+        900,
+        740
+      ]
+    },
+    {
+      "parameters": {
+        "model": "nvidia/nemotron-3-super-120b-a12b:free",
+        "options": {
+          "maxTokens": 1000,
+          "temperature": 0.2
+        }
+      },
+      "id": "13ee3dad-c1a3-4657-9254-504382fbff69",
+      "name": "Agent1 — Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        800,
+        940
+      ],
+      "credentials": {
+        "openRouterApi": {
+          "id": "REDACTED",
+          "name": "OpenRouter account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Agent1 — Batch').item.json.id }}",
+        "contextWindowLength": 5
+      },
+      "id": "80b3ec97-e56d-4855-9d70-2799417a8fac",
+      "name": "Agent1 — Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        950,
+        940
+      ]
+    },
+    {
+      "parameters": {
+        "name": "fetch_homepage",
+        "description": "Fetches the homepage HTML of a company to help judge segment fit. Input: the full website URL (like https://example.com). Use only when title/company name alone aren't enough to classify.",
+        "method": "GET",
+        "url": "={{ $fromAI('url', 'The full URL to fetch, starting with https://') }}",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "99fd18d8-d05b-4ff8-b56a-a77d850bb354",
+      "name": "Agent1 — Tool: Fetch Homepage",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        940
+      ]
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"segment\",\n    \"icp_score\",\n    \"persona\",\n    \"pain_hypothesis\",\n    \"recommended_angle\",\n    \"proceed\"\n  ],\n  \"properties\": {\n    \"segment\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"shopify_dtc\",\n        \"b2b_saas\",\n        \"coach_consultant\",\n        \"b2b_agency\",\n        \"local_service\",\n        \"other\"\n      ]\n    },\n    \"icp_score\": {\n      \"type\": \"integer\",\n      \"minimum\": 1,\n      \"maximum\": 10\n    },\n    \"score_reasoning\": {\n      \"type\": \"string\"\n    },\n    \"persona\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"founder\",\n        \"marketing_lead\",\n        \"ops_lead\",\n        \"cs_lead\",\n        \"owner\",\n        \"other\"\n      ]\n    },\n    \"pain_hypothesis\": {\n      \"type\": \"string\"\n    },\n    \"recommended_angle\": {\n      \"type\": \"string\"\n    },\n    \"disqualifiers\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"proceed\": {\n      \"type\": \"boolean\"\n    }\n  }\n}"
+      },
+      "id": "2730b037-f146-4345-8c1f-4e49d04a2f6e",
+      "name": "Agent1 — Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.2,
+      "position": [
+        1250,
+        940
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Agent1 — Batch').item.json || {};\nconst out = $json.output || $json;\nconst now = new Date().toISOString();\nconst score = Number(out.icp_score) || 0;\nconst proceed = out.proceed === true && score >= 6;\nreturn [{\n  json: {\n    recordId: lead.id,\n    status: proceed ? 'Qualified' : 'Rejected',\n    segment: out.segment || lead.segment || 'other',\n    icp_score: score,\n    score_reasoning: String(out.score_reasoning || '').slice(0, 500),\n    persona: out.persona || 'other',\n    pain_hypothesis: String(out.pain_hypothesis || '').slice(0, 300),\n    recommended_angle: String(out.recommended_angle || '').slice(0, 500),\n    proceed, updated_at: now,\n    dead_reason: proceed ? '' : 'low_score',\n  }\n}];"
+      },
+      "id": "92969496-8f9b-46cb-8481-13be4ba106a8",
+      "name": "Agent1 — Prepare Update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        740
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "id": "={{ $json.recordId }}",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "={{ $json.status }}",
+            "segment": "={{ $json.segment }}",
+            "icp_score": "={{ $json.icp_score }}",
+            "score_reasoning": "={{ $json.score_reasoning }}",
+            "persona": "={{ $json.persona }}",
+            "pain_hypothesis": "={{ $json.pain_hypothesis }}",
+            "recommended_angle": "={{ $json.recommended_angle }}",
+            "updated_at": "={{ $json.updated_at }}",
+            "dead_reason": "={{ $json.dead_reason }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "8d430c98-15e1-4946-83ea-f5244ccdfea2",
+      "name": "Agent1 — Update Lead",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        1620,
+        740
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "amount": 4,
+        "unit": "seconds"
+      },
+      "id": "33c9b865-6955-430e-89ad-8657427a5a8d",
+      "name": "Agent1 — Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1840,
+        740
+      ],
+      "webhookId": "REDACTED-WEBHOOK-ID"
+    },
+    {
+      "parameters": {
+        "content": "## ✉️ Agent 2 — Composer (TRUE AGENT)\n- Chat model: OpenRouter DeepSeek V3 (paid)\n- Memory: window buffer, sessionKey = recordId\n- Tool 1: Airtable read Segments (playbook lookup for this lead's segment)\n- Tool 2: Airtable read Lead (fetch prior emails to avoid repeating yourself)\n- Output parser: structured {subject, body}\nAgent looks up segment playbook, checks prior emails, composes stage-appropriate email.",
+        "height": 220,
+        "width": 500,
+        "color": 6
+      },
+      "id": "8372dde1-777c-48e9-9424-a48b27f7273c",
+      "name": "Sticky-249d24",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        1300
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "id": "e4b57f83-6fa6-485f-af11-0f1a8bcd5e1a",
+      "name": "Agent2 — Every 30min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        1540
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "filterByFormula": "=AND({email}!='', OR({status}='Qualified', AND({status}='Sent', {follow_up_count}<4, IS_BEFORE({next_outreach_at}, NOW()))))",
+        "limit": 5,
+        "options": {}
+      },
+      "id": "e60fb7d0-05db-4e79-95e5-c2b44c829521",
+      "name": "Agent2 — Fetch Ready",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        220,
+        1540
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bc4470ed-91e7-43f1-a9a7-59893d640fab",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f0611075-916b-4ab6-83f4-3b4d84dc455e",
+      "name": "Agent2 — Any Ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        1540
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "reset": false,
+          "batchSize": 1
+        }
+      },
+      "id": "95d0be5b-fb2d-4394-a347-9cbc545b045f",
+      "name": "Agent2 — Batch",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        660,
+        1540
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $json;\nconst followCount = Number(lead.follow_up_count || 0);\nreturn [{ json: { ...lead, recordId: lead.id, outreach_stage_num: followCount + 1 } }];"
+      },
+      "id": "adc8621c-9469-4c4a-aa1d-5c73f8fefaac",
+      "name": "Agent2 — Derive Stage",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        1540
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Write the outreach email for this lead.\n\nLead:\n- recordId: {{ $json.recordId }}\n- first_name: {{ $json.first_name || '' }}\n- company: {{ $json.company || '' }}\n- title: {{ $json.title || '' }}\n- domain: {{ $json.domain || '' }}\n- segment: {{ $json.segment || 'other' }}\n- persona: {{ $json.persona || '' }}\n- recommended_angle (from Qualifier): {{ $json.recommended_angle || '' }}\n- pain_hypothesis (from Qualifier): {{ $json.pain_hypothesis || '' }}\n- stage: {{ $json.outreach_stage_num }}\n\nProcess:\n1. Look up the segment playbook for segment=\"{{ $json.segment || 'other' }}\" using the read_segment_playbook tool. That tells you voice, top_pains, subject_style, first_email_hook, good_offer_examples for this segment.\n2. If stage > 1, use the read_lead_history tool with recordId=\"{{ $json.recordId }}\" to pull email_subject_1/body_1/etc so you don't repeat yourself.\n3. Compose the email according to the stage behavior and the segment playbook.\n4. Return ONLY the structured JSON with \"subject\" and \"body\".",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You write cold outreach for AetherFlow, an AI automation agency working across six different segments (shopify_dtc, b2b_saas, coach_consultant, b2b_agency, local_service, other). You adapt voice, pain focus, and subject style to whichever segment the current lead belongs to. The playbook you fetch via tool tells you how to speak to this specific segment — follow it.\n\nUNIVERSAL VOICE (every segment):\n- Direct, not salesy. First name only.\n- No 'I hope this finds you well', no 'I came across your brand', no 'quick question' openers.\n- No emojis, no exclamation marks.\n- Feels like a peer, same weight class as the recipient.\n- Plain text, no HTML, no bold, no bullet symbols.\n\nSTRUCTURE (≤80 words body):\n1. One-line observation that could only come from actually looking at them — use the recommended_angle and segment first_email_hook.\n2. One-line pain hypothesis framed as a question — draw from segment top_pains.\n3. One-line offer of a specific, low-commitment outcome. First email: NOT a meeting.\n4. Soft reply-based CTA in first email; calendar link from stage 2 onwards.\n\nSUBJECT:\n- Follow subject_style from segment playbook. ≤8 words, lowercase or sentence case.\n\nSTAGE BEHAVIOR:\n- Stage 1: Pure value. Reply-based CTA. NO calendar link.\n- Stage 2 (4d after): Acknowledge prev briefly. Concrete quick win from segment examples. Include Calendly.\n- Stage 3 (7d after): Short. One specific idea. Include Calendly.\n- Stage 4 (14d after, breakup): 1-2 lines. 'Going to stop reaching out' + Calendly.\n\nCalendly URL for stages 2-4: https://calendly.com/abdullah-javaid-ai-automation\n\nREQUIRED in every email:\n- {first_name} in greeting (or 'Hey there,' if missing — never 'Dear...' or 'Hi {company} team')\n- At least one merge beyond first_name\n- Unsubscribe sentence as final line — exact text: If this isn't useful, reply 'no' and I'll stop writing.\n\nHARD RULES:\n- NEVER fabricate metrics, numbers, dates, events, or company facts.\n- NEVER use: 'circle back', 'touch base', 'reach out', 'synergy', 'leverage', 'unlock', 'game-changing', 'next-level', 'seamless', 'cutting-edge'.\n- If recommended_angle is empty/generic, SHORTER email asking one honest question — do not invent.\n- For local_service: lower reading level, money-and-time language.\n- For b2b_saas: founders see 10,000 cold emails — must feel different.\n- For coach_consultant: show personal brand awareness.\n\nALWAYS use the read_segment_playbook tool first. For stage >1, ALSO use read_lead_history.\n\nReturn your final answer as structured JSON with keys 'subject' and 'body'.",
+          "maxIterations": 5,
+          "returnIntermediateSteps": false
+        }
+      },
+      "id": "d6588f69-669e-494f-b790-4d00cb606fc5",
+      "name": "Agent 2 — Composer",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.1,
+      "position": [
+        1120,
+        1540
+      ]
+    },
+    {
+      "parameters": {
+        "model": "deepseek/deepseek-chat-v3-0324",
+        "options": {
+          "maxTokens": 1200,
+          "temperature": 0.6
+        }
+      },
+      "id": "1a33fb26-6101-4866-89a0-8dc303e72af8",
+      "name": "Agent2 — Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        1740
+      ],
+      "credentials": {
+        "openRouterApi": {
+          "id": "REDACTED",
+          "name": "OpenRouter account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Agent2 — Derive Stage').item.json.recordId }}",
+        "contextWindowLength": 5
+      },
+      "id": "4918ae9f-ec6e-4b78-ac01-e4890ce76035",
+      "name": "Agent2 — Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        1150,
+        1740
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Reads the playbook row for a given segment from the Segments table. Returns voice, top_pains, subject_style, first_email_hook, good_offer_examples.",
+        "operation": "search",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Segments"
+        },
+        "filterByFormula": "={{ '{segment_id}=\"' + $fromAI('segment_id', 'the segment key like shopify_dtc') + '\"' }}",
+        "limit": 1,
+        "options": {}
+      },
+      "id": "da049a3f-c9a6-4a14-be87-f6a4db09ad29",
+      "name": "Agent2 — Tool: Read Segment Playbook",
+      "type": "n8n-nodes-base.airtableTool",
+      "typeVersion": 2.1,
+      "position": [
+        1300,
+        1740
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "toolDescription": "Reads a lead's record from the Leads table by recordId. Returns all fields including email_subject_1/body_1/email_subject_2/body_2 etc. Use this for stage>1 to avoid repeating yourself.",
+        "operation": "get",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "id": "={{ $fromAI('recordId', 'the Airtable record ID for the lead, starts with rec') }}",
+        "options": {}
+      },
+      "id": "4e54dbff-b752-4154-9bfa-47c147849bc1",
+      "name": "Agent2 — Tool: Read Lead History",
+      "type": "n8n-nodes-base.airtableTool",
+      "typeVersion": 2.1,
+      "position": [
+        1450,
+        1740
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"subject\",\n    \"body\"\n  ],\n  \"properties\": {\n    \"subject\": {\n      \"type\": \"string\",\n      \"maxLength\": 120\n    },\n    \"body\": {\n      \"type\": \"string\"\n    }\n  }\n}"
+      },
+      "id": "b286be04-f822-4f67-81ca-213b76ee8772",
+      "name": "Agent2 — Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.2,
+      "position": [
+        1600,
+        1740
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Agent2 — Derive Stage').item.json || {};\ntry {\n  const out = $json.output || $json;\n  const subject = String(out.subject || '').trim().slice(0, 120);\n  const body = String(out.body || '').trim();\n  if (!subject || !body) throw new Error('Empty subject or body');\n  const spam = /\\b(guaranteed|100% free|act now|click here|urgent|limited time)\\b/i;\n  if (spam.test(subject) || spam.test(body)) throw new Error('Spam trigger');\n  return [{ json: { ...lead, email_subject: subject, email_body: body, compose_ok: true } }];\n} catch (e) {\n  return [{ json: { ...lead, compose_ok: false, error_log: e.message } }];\n}"
+      },
+      "id": "44372cd2-7f22-43c4-b981-6a223fea58e5",
+      "name": "Agent2 — Validate & Prep Send",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        1540
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4c5bc567-8217-41ff-b209-bccc637e301a",
+              "leftValue": "={{ $json.compose_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "98c474c4-d157-4694-9f10-f9f38b033732",
+      "name": "Agent2 — Compose OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1600,
+        1540
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.email_subject }}",
+        "emailType": "text",
+        "message": "={{ $json.email_body }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "283144e8-4c84-4b03-9460-6eced9649576",
+      "name": "Agent2 — Send Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1820,
+        1440
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REDACTED",
+          "name": "Gmail account"
+        }
+      },
+      "webhookId": "REDACTED-WEBHOOK-ID",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Agent2 — Validate & Prep Send').item.json || {};\nconst stage = lead.outreach_stage_num || 1;\nconst now = new Date().toISOString();\nconst nextDaysMap = { 1: 4, 2: 7, 3: 14, 4: 999 };\nconst nextDays = nextDaysMap[stage] || 999;\nconst next = new Date();\nnext.setDate(next.getDate() + nextDays);\nconst out = {\n  recordId: lead.recordId,\n  status: stage >= 4 ? 'Dead' : 'Sent',\n  follow_up_count: stage,\n  outreach_sent_at: now,\n  next_outreach_at: next.toISOString(),\n  outreach_subject: lead.email_subject,\n  outreach_body: lead.email_body,\n  updated_at: now,\n};\nout['email_subject_' + stage] = lead.email_subject;\nout['email_body_' + stage] = lead.email_body;\nif (stage >= 4) out.dead_reason = 'no_response';\nreturn [{ json: out }];"
+      },
+      "id": "78d40bf1-5a53-48fc-bcd8-fca3de29c5e5",
+      "name": "Agent2 — Prepare Update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "id": "={{ $json.recordId }}",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "={{ $json.status }}",
+            "follow_up_count": "={{ $json.follow_up_count }}",
+            "outreach_sent_at": "={{ $json.outreach_sent_at }}",
+            "next_outreach_at": "={{ $json.next_outreach_at }}",
+            "outreach_subject": "={{ $json.outreach_subject }}",
+            "outreach_body": "={{ $json.outreach_body }}",
+            "updated_at": "={{ $json.updated_at }}",
+            "email_subject_1": "={{ $json.email_subject_1 || '' }}",
+            "email_body_1": "={{ $json.email_body_1 || '' }}",
+            "email_subject_2": "={{ $json.email_subject_2 || '' }}",
+            "email_body_2": "={{ $json.email_body_2 || '' }}",
+            "email_subject_3": "={{ $json.email_subject_3 || '' }}",
+            "email_body_3": "={{ $json.email_body_3 || '' }}",
+            "email_subject_4": "={{ $json.email_subject_4 || '' }}",
+            "email_body_4": "={{ $json.email_body_4 || '' }}",
+            "dead_reason": "={{ $json.dead_reason || '' }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "92a47261-7c7c-4bd3-86c1-b9c41475ff96",
+      "name": "Agent2 — Update Lead",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        2260,
+        1440
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "amount": 90,
+        "unit": "seconds"
+      },
+      "id": "888d451c-1bb6-4570-9006-64dd92587eed",
+      "name": "Agent2 — Wait Between Sends",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2480,
+        1440
+      ],
+      "webhookId": "REDACTED-WEBHOOK-ID"
+    },
+    {
+      "parameters": {
+        "content": "## 📩 Agent 3 — Responder (TRUE AGENT)\n- Chat model: OpenRouter DeepSeek V3 (paid)\n- Memory: window buffer, sessionKey = threadId (thread-scoped)\n- Tool: Airtable read Lead (fetch full lead context + prior emails)\n- Output parser: {intent, recommended_action, draft_body, needs_human_review}\nAgent classifies reply + drafts response in one pass. Switch routes by recommended_action.",
+        "height": 220,
+        "width": 500,
+        "color": 3
+      },
+      "id": "c003e42b-2681-4e6c-ab9f-6d5ba6b83378",
+      "name": "Sticky-7435cb",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        2100
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "filters": {}
+      },
+      "id": "9519e168-2691-4dd6-8de0-1c598691bbc5",
+      "name": "Agent3 — Gmail Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        2340
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REDACTED",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const msg = $input.item.json || {};\nconst from = msg.from || msg.From || '';\nconst match = String(from).match(/<([^>]+)>/);\nconst senderEmail = (match ? match[1] : from).trim().toLowerCase();\nconst blocked = ['mailer-daemon', 'no-reply', 'noreply', 'donotreply', 'postmaster', 'bounces'];\nif (!senderEmail || blocked.some(v => senderEmail.includes(v))) return [{ json: { _skip: true, skip_reason: 'own_or_system_email' } }];\nconst subject = String(msg.subject || msg.Subject || '').trim();\nconst body = String(msg.textPlain || msg.text || msg.snippet || '').trim();\nif (!body) return [{ json: { _skip: true, skip_reason: 'empty_body' } }];\nreturn [{ json: { senderEmail, subject, body: body.slice(0, 4000), threadId: msg.threadId || msg.id || '', messageId: msg.id || '' } }];"
+      },
+      "id": "2d18c472-2529-4a92-92a7-7bf16b3e5cdf",
+      "name": "Agent3 — Extract Sender",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        2340
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3babee96-40e7-4ec7-a210-a373d395167c",
+              "leftValue": "={{ $json._skip }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notTrue"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1d75a095-b1e9-410e-9220-089a59dc7d84",
+      "name": "Agent3 — Valid Sender?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        2340
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "filterByFormula": "={{ 'LOWER({email})=\"' + $json.senderEmail + '\"' }}",
+        "limit": 1,
+        "options": {}
+      },
+      "id": "bfb7afe7-7e7a-404d-9849-e168912b0e0b",
+      "name": "Agent3 — Find Lead",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        660,
+        2340
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const found = $input.all();\nconst reply = $('Agent3 — Extract Sender').item.json;\nconst ok = found.length > 0 && found[0].json && found[0].json.id;\nif (!ok) return [{ json: { _leadFound: false, ...reply } }];\nconst lead = found[0].json;\nreturn [{ json: { _leadFound: true, recordId: lead.id, leadFields: lead, senderEmail: reply.senderEmail, replyBody: reply.body, replySubject: reply.subject, threadId: reply.threadId, messageId: reply.messageId } }];"
+      },
+      "id": "dfe11591-f5ac-4a70-bb13-0ac62487c26a",
+      "name": "Agent3 — Merge Reply + Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        2340
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c26ac797-df6a-46c4-adef-8dcda3e39487",
+              "leftValue": "={{ $json._leadFound }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1d6a2065-cb14-43f5-bb69-b5737b8ac9a8",
+      "name": "Agent3 — Lead Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        2340
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Handle this reply from a cold-outreach prospect.\n\nReply:\n- From: {{ $json.senderEmail }}\n- Subject: {{ $json.replySubject }}\n- Body: {{ $json.replyBody }}\n\nLead context (from Airtable):\n- recordId: {{ $json.recordId }}\n- company: {{ $json.leadFields.company || '' }}\n- segment: {{ $json.leadFields.segment || '' }}\n- first_name: {{ $json.leadFields.first_name || '' }}\n- pain_hypothesis: {{ $json.leadFields.pain_hypothesis || '' }}\n\nIf you need to see the full lead history (prior emails, reply count, etc), use the read_lead_full tool with recordId=\"{{ $json.recordId }}\".\n\nSteps:\n1. Classify intent (positive / neutral / negative / ooo / unsubscribe / other).\n2. Decide recommended_action (see system message for options).\n3. If action = draft_reply, write the draft_body.\n4. Set needs_human_review = true if confidence<0.7 OR reply mentions pricing/competitors/legal.\n5. Return your final structured JSON answer.",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You handle replies to AetherFlow's cold outreach.\n\nIntent categories:\n- positive: interested, asking questions, wants to learn more\n- neutral: noncommittal, \"send me more\", polite deferral\n- negative: not interested, says no, not a fit (not angry)\n- ooo: out-of-office auto-reply\n- unsubscribe: \"remove\", \"unsubscribe\", \"stop emailing\", or \"no\" in isolation\n- other: doesn't fit above\n\nRecommended action (must match one of these):\n- mark_unsubscribed → on unsubscribe\n- reschedule_ooo_14d → on ooo\n- mark_not_interested → on negative\n- draft_reply → on positive or neutral (you MUST fill draft_body)\n\nStrict classification rules:\n- \"No\" alone → unsubscribe, confidence 1.0\n- Any \"remove\"/\"unsubscribe\"/\"stop emailing\" → unsubscribe\n- Legal threats → negative + needs_human_review=true\n- Auto-reply with return date → ooo\n\nWhen drafting (action=draft_reply):\nVoice: direct, human, not salesy. Short. Match their energy and length.\n- positive + high interest → propose a 15-min call with Calendly: https://calendly.com/abdullah-javaid-ai-automation\n- positive + info-seeking → answer question in 1-3 sentences, then offer call with Calendly\n- neutral → one specific value piece relevant to their pain_hypothesis; no CTA\n\nNever: apologize for emailing, say \"I appreciate your response\", \"circle back\", \"touch base\", \"reach out\". Max 100 words.\n\nSet needs_human_review=true when:\n- confidence < 0.7\n- mentions pricing, competitors, legal, compliance, refunds\n- asks a domain-specific technical question you can't answer\n\nReturn your final answer as structured JSON matching the schema.",
+          "maxIterations": 4,
+          "returnIntermediateSteps": false
+        }
+      },
+      "id": "8c3dfb7b-8d48-47c9-9684-a6ca26dd1ec3",
+      "name": "Agent 3 — Responder",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.1,
+      "position": [
+        1340,
+        2340
+      ]
+    },
+    {
+      "parameters": {
+        "model": "deepseek/deepseek-chat-v3-0324",
+        "options": {
+          "maxTokens": 1200,
+          "temperature": 0.3
+        }
+      },
+      "id": "74aafa8b-40a8-4532-80f5-b1c95f777730",
+      "name": "Agent3 — Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenRouter",
+      "typeVersion": 1,
+      "position": [
+        1220,
+        2540
+      ],
+      "credentials": {
+        "openRouterApi": {
+          "id": "REDACTED",
+          "name": "OpenRouter account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Agent3 — Merge Reply + Lead').item.json.threadId }}",
+        "contextWindowLength": 10
+      },
+      "id": "e0c00fea-f9d5-4f8c-b4a1-780010d51fe8",
+      "name": "Agent3 — Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        1370,
+        2540
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Reads the full lead record from Leads table by recordId. Returns all fields including email_subject_1-4, email_body_1-4, reply_count, follow_up_count, and more context about past outreach to this prospect.",
+        "operation": "get",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "id": "={{ $fromAI('recordId', 'the Airtable record ID for the lead, starts with rec') }}",
+        "options": {}
+      },
+      "id": "db6042ae-4d96-4c10-8d11-04e3ca7c7f64",
+      "name": "Agent3 — Tool: Read Lead Full",
+      "type": "n8n-nodes-base.airtableTool",
+      "typeVersion": 2.1,
+      "position": [
+        1520,
+        2540
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"intent\",\n    \"confidence\",\n    \"recommended_action\",\n    \"needs_human_review\"\n  ],\n  \"properties\": {\n    \"intent\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"positive\",\n        \"neutral\",\n        \"negative\",\n        \"ooo\",\n        \"unsubscribe\",\n        \"other\"\n      ]\n    },\n    \"confidence\": {\n      \"type\": \"number\",\n      \"minimum\": 0,\n      \"maximum\": 1\n    },\n    \"recommended_action\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"mark_unsubscribed\",\n        \"reschedule_ooo_14d\",\n        \"mark_not_interested\",\n        \"draft_reply\"\n      ]\n    },\n    \"draft_body\": {\n      \"type\": \"string\"\n    },\n    \"needs_human_review\": {\n      \"type\": \"boolean\"\n    },\n    \"key_signals\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    }\n  }\n}"
+      },
+      "id": "2630ed94-cfd1-4285-8f2d-8183b99232b5",
+      "name": "Agent3 — Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.2,
+      "position": [
+        1670,
+        2540
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Agent3 — Merge Reply + Lead').item.json || {};\nconst out = $json.output || $json;\nreturn [{\n  json: {\n    ...prev,\n    intent: out.intent || 'other',\n    confidence: Number(out.confidence || 0),\n    recommended_action: out.recommended_action || 'draft_reply',\n    draft_body: String(out.draft_body || '').trim(),\n    needs_human_review: out.needs_human_review === true || Number(out.confidence || 0) < 0.7,\n    key_signals: Array.isArray(out.key_signals) ? out.key_signals.join('; ') : '',\n  }\n}];"
+      },
+      "id": "07617a4d-6b87-4b61-a5e0-bec01c77ec91",
+      "name": "Agent3 — Merge Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        2340
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "5883fd2d-b711-4ffd-9bea-4d3c8caf6581",
+                    "leftValue": "={{ $json.recommended_action }}",
+                    "rightValue": "mark_unsubscribed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "unsubscribe"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "5e41a146-3536-4e49-9a36-318144d33f2a",
+                    "leftValue": "={{ $json.recommended_action }}",
+                    "rightValue": "reschedule_ooo_14d",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ooo"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "528844c6-9fc4-4868-a4ee-c526c150866e",
+                    "leftValue": "={{ $json.recommended_action }}",
+                    "rightValue": "mark_not_interested",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "negative"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "6b905a90-cdbc-4408-92e7-e8f4b85c9de7",
+                    "leftValue": "={{ $json.recommended_action }}",
+                    "rightValue": "draft_reply",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "draft_reply"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "e6bbaf99-c2ae-4568-8671-45c83cf390c7",
+      "name": "Agent3 — Switch on Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1780,
+        2340
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "id": "={{ $json.recordId }}",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "Dead",
+            "dead_reason": "unsub",
+            "last_reply_intent": "unsub",
+            "last_reply_at": "={{ new Date().toISOString() }}",
+            "updated_at": "={{ new Date().toISOString() }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "e6842109-07cf-4485-9923-67eaf54a3fc9",
+      "name": "Agent3 — Mark Unsubscribed",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        2000,
+        2160
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "id": "={{ $json.recordId }}",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "Sent",
+            "last_reply_intent": "ooo",
+            "last_reply_at": "={{ new Date().toISOString() }}",
+            "next_outreach_at": "={{ new Date(Date.now() + 14*24*3600*1000).toISOString() }}",
+            "updated_at": "={{ new Date().toISOString() }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "9757a387-53d2-4680-91b9-1c42bf260f02",
+      "name": "Agent3 — Reschedule OOO",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        2000,
+        2300
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "id": "={{ $json.recordId }}",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "Dead",
+            "dead_reason": "not_interested",
+            "last_reply_intent": "negative",
+            "last_reply_at": "={{ new Date().toISOString() }}",
+            "updated_at": "={{ new Date().toISOString() }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "a058e72a-77e3-439d-94db-2683b8c8063e",
+      "name": "Agent3 — Mark Not Interested",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        2000,
+        2440
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "list",
+          "cachedResultName": "AetherFlow Agency LeadGen & Outreach",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID"
+        },
+        "table": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_TABLE_ID",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://airtable.com/YOUR_AIRTABLE_BASE_ID/YOUR_AIRTABLE_TABLE_ID"
+        },
+        "id": "={{ $json.recordId }}",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "Replied",
+            "last_reply_intent": "={{ $json.intent }}",
+            "last_reply_at": "={{ new Date().toISOString() }}",
+            "response_draft": "={{ $json.draft_body }}",
+            "needs_review": true,
+            "reply_count": "={{ (($json.leadFields && $json.leadFields.reply_count) || 0) + 1 }}",
+            "updated_at": "={{ new Date().toISOString() }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "5912388e-129f-4681-9485-086b21b15870",
+      "name": "Agent3 — Save Draft",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        2000,
+        2580
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REDACTED",
+          "name": "Airtable Personal Access Token account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f43adc97-5509-45e5-87ba-0d30400f21de",
+              "leftValue": "={{ $json.leadFields.auto_send }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            },
+            {
+              "id": "129b8e6b-4f6c-4b42-bb69-05ebcdf2116f",
+              "leftValue": "={{ $json.needs_human_review }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notTrue"
+              }
+            },
+            {
+              "id": "12e61db8-e8fd-4822-be8d-9d6b2a6a15d1",
+              "leftValue": "={{ $json.draft_body }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7494adb7-5742-499f-9fc8-dc739aebe5ab",
+      "name": "Agent3 — Auto-send OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2220,
+        2580
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.senderEmail }}",
+        "subject": "={{ 'Re: ' + $json.replySubject }}",
+        "emailType": "text",
+        "message": "={{ $json.draft_body }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "56c1e145-0ad1-456d-adfd-a8a81fdd65c1",
+      "name": "Agent3 — Send Auto-Reply",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2440,
+        2500
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REDACTED",
+          "name": "Gmail account"
+        }
+      },
+      "webhookId": "REDACTED-WEBHOOK-ID",
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Daily 2AM Trigger": {
+      "main": [
+        [
+          {
+            "node": "Rotate Segment by Day",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rotate Segment by Day": {
+      "main": [
+        [
+          {
+            "node": "Apify — Run Scraper",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify — Run Scraper": {
+      "main": [
+        [
+          {
+            "node": "Split Scraped Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Scraped Pages": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Extract Lead — Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scraper — Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Extract Lead — Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Lead — Chain": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Prepare Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & Prepare Lead": {
+      "main": [
+        [
+          {
+            "node": "Skip Invalid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip Invalid?": {
+      "main": [
+        [
+          {
+            "node": "Dedup — Search Existing",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Split Scraped Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedup — Search Existing": {
+      "main": [
+        [
+          {
+            "node": "Is Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Not Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Not Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Create New Lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Split Scraped Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create New Lead": {
+      "main": [
+        [
+          {
+            "node": "Scraper — Wait Between",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scraper — Wait Between": {
+      "main": [
+        [
+          {
+            "node": "Split Scraped Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent1 — Every 15min": {
+      "main": [
+        [
+          {
+            "node": "Agent1 — Fetch New",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent1 — Fetch New": {
+      "main": [
+        [
+          {
+            "node": "Agent1 — Any New?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent1 — Any New?": {
+      "main": [
+        [
+          {
+            "node": "Agent1 — Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent1 — Batch": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Agent 1 — Qualifier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent1 — Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent 1 — Qualifier",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent1 — Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "Agent 1 — Qualifier",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent1 — Tool: Fetch Homepage": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent 1 — Qualifier",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent1 — Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Agent 1 — Qualifier",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent 1 — Qualifier": {
+      "main": [
+        [
+          {
+            "node": "Agent1 — Prepare Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent1 — Prepare Update": {
+      "main": [
+        [
+          {
+            "node": "Agent1 — Update Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent1 — Update Lead": {
+      "main": [
+        [
+          {
+            "node": "Agent1 — Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent1 — Wait": {
+      "main": [
+        [
+          {
+            "node": "Agent1 — Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Every 30min": {
+      "main": [
+        [
+          {
+            "node": "Agent2 — Fetch Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Fetch Ready": {
+      "main": [
+        [
+          {
+            "node": "Agent2 — Any Ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Any Ready?": {
+      "main": [
+        [
+          {
+            "node": "Agent2 — Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Batch": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Agent2 — Derive Stage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Derive Stage": {
+      "main": [
+        [
+          {
+            "node": "Agent 2 — Composer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent 2 — Composer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "Agent 2 — Composer",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Tool: Read Segment Playbook": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent 2 — Composer",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Tool: Read Lead History": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent 2 — Composer",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Agent 2 — Composer",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent 2 — Composer": {
+      "main": [
+        [
+          {
+            "node": "Agent2 — Validate & Prep Send",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Validate & Prep Send": {
+      "main": [
+        [
+          {
+            "node": "Agent2 — Compose OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Compose OK?": {
+      "main": [
+        [
+          {
+            "node": "Agent2 — Send Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Agent2 — Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Send Email": {
+      "main": [
+        [
+          {
+            "node": "Agent2 — Prepare Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Prepare Update": {
+      "main": [
+        [
+          {
+            "node": "Agent2 — Update Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Update Lead": {
+      "main": [
+        [
+          {
+            "node": "Agent2 — Wait Between Sends",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent2 — Wait Between Sends": {
+      "main": [
+        [
+          {
+            "node": "Agent2 — Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Agent3 — Extract Sender",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Extract Sender": {
+      "main": [
+        [
+          {
+            "node": "Agent3 — Valid Sender?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Valid Sender?": {
+      "main": [
+        [
+          {
+            "node": "Agent3 — Find Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Find Lead": {
+      "main": [
+        [
+          {
+            "node": "Agent3 — Merge Reply + Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Merge Reply + Lead": {
+      "main": [
+        [
+          {
+            "node": "Agent3 — Lead Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Lead Found?": {
+      "main": [
+        [
+          {
+            "node": "Agent 3 — Responder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent 3 — Responder",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "Agent 3 — Responder",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Tool: Read Lead Full": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent 3 — Responder",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Agent 3 — Responder",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent 3 — Responder": {
+      "main": [
+        [
+          {
+            "node": "Agent3 — Merge Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Merge Output": {
+      "main": [
+        [
+          {
+            "node": "Agent3 — Switch on Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Switch on Action": {
+      "main": [
+        [
+          {
+            "node": "Agent3 — Mark Unsubscribed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Agent3 — Reschedule OOO",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Agent3 — Mark Not Interested",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Agent3 — Save Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Save Draft": {
+      "main": [
+        [
+          {
+            "node": "Agent3 — Auto-send OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent3 — Auto-send OK?": {
+      "main": [
+        [
+          {
+            "node": "Agent3 — Send Auto-Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "timeSavedMode": "fixed",
+    "timeSavedUnit": "min",
+    "timeSavedValue": 15,
+    "timeSavedPerExecution": 15,
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "executionTimeout": 1800
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "AetherFlowV3Agents",
+  "tags": []
+}

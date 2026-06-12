@@ -1,0 +1,1825 @@
+{
+  "name": "HG Partner Evaluation",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "95a6ca77-453a-4417-adf1-5c2f1e82bc87",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -400
+      ]
+    },
+    {
+      "parameters": {
+        "keepOnlySet": true,
+        "values": {
+          "string": [
+            {
+              "name": "impact_account_sid",
+              "value": "REVIEWER_TO_FILL"
+            },
+            {
+              "name": "impact_relationship_status",
+              "value": "ACTIVE"
+            },
+            {
+              "name": "impact_country",
+              "value": "US"
+            },
+            {
+              "name": "google_sheet_url",
+              "value": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID/"
+            },
+            {
+              "name": "google_sheet_id",
+              "value": "YOUR_GOOGLE_SHEET_ID"
+            },
+            {
+              "name": "results_sheet_name",
+              "value": "Results"
+            },
+            {
+              "name": "shortlist_sheet_name",
+              "value": "Shortlist"
+            },
+            {
+              "name": "errors_sheet_name",
+              "value": "Errors"
+            },
+            {
+              "name": "openai_model",
+              "value": "gpt-4o-mini"
+            },
+            {
+              "name": "run_mode",
+              "value": "MOCK"
+            }
+          ],
+          "number": [
+            {
+              "name": "impact_page_size",
+              "value": 1000
+            },
+            {
+              "name": "max_pages",
+              "value": 50
+            },
+            {
+              "name": "request_interval_ms",
+              "value": 350
+            },
+            {
+              "name": "score_threshold",
+              "value": 75
+            }
+          ],
+          "boolean": [
+            {
+              "name": "write_raw_partner_json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "776d39a7-161b-44a3-a920-4c21cd09b11a",
+      "name": "Set Runtime Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [
+        224,
+        -304
+      ]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "run_id",
+              "value": "={{$execution.id}}"
+            },
+            {
+              "name": "run_started_at",
+              "value": "={{$now.toISO()}}"
+            },
+            {
+              "name": "client_brief",
+              "value": "=Client Scenario: You’re evaluating partners for FreshFit — a healthy meal prep delivery service targeting fitness enthusiasts.\n\nClient Brief:\n● B2C subscription meal prep (weekly plans + one-off orders)\n● Audience: gym-goers, busy professionals, people tracking calories/macros, weight-loss & muscle-building goals\n● Products: ready-to-eat high-protein meals, low-calorie options, keto/low-carb, vegetarian; add-ons like snacks\n● Geographic focus: United States (major metros to start)\n● Must-haves (ideal partners): fitness/nutrition content sites, macro tracking communities, gym / training blogs, wellness newsletters, health deal/coupon sites\n● Nice-to-haves: recipe creators, running/cycling communities, corporate wellness blogs\n● Disqualifiers: irrelevant categories (fashion-only coupons, gambling, unrelated entertainment), non-US audiences\n● Goal: find partners who can drive trial orders + recurring subscriptions"
+            },
+            {
+              "name": "scoring_rubric",
+              "value": "=Score 0-100.\n- 90-100: Perfect match (meets all must-haves).\n- 75-89: Strong match (meets most must-haves; minor gaps).\n- 50-74: Medium match (some must-haves missing).\n- 0-49: Weak/irrelevant.\nReturn strict JSON only."
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8408e632-1454-445f-89c9-ef399088aac7",
+      "name": "Set Client Brief",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [
+        448,
+        -304
+      ]
+    },
+    {
+      "parameters": {
+        "numberInputs": 3
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1344,
+        -320
+      ],
+      "id": "20fe0e9a-888a-4bb2-b991-52e77c158024",
+      "name": "Attach Existing IDs to Each Partner"
+    },
+    {
+      "parameters": {
+        "jsCode": "function safeArr(x) {\n  if (Array.isArray(x)) return x;\n  if (x === null || x === undefined) return [];\n  return [x];\n}\n\nfunction firstNonEmpty(...vals) {\n  for (const v of vals) {\n    if (v === null || v === undefined) continue;\n    const s = String(v).trim();\n    if (s) return s;\n  }\n  return \"\";\n}\n\nfunction classifyPartnerType(promoMethods, description) {\n  const pm = safeArr(promoMethods).map(x => String(x).toLowerCase());\n  const d = String(description || \"\").toLowerCase();\n\n  const has = (kw) => pm.some(p => p.includes(kw)) || d.includes(kw);\n\n  if (has(\"coupon\") || has(\"deal\") || has(\"promo code\") || has(\"discount\")) return \"coupon\";\n  if (has(\"content\") || has(\"blog\") || has(\"editorial\") || has(\"review\") || has(\"influencer\")) return \"content\";\n  if (has(\"search\") || has(\"ppc\") || has(\"sem\")) return \"search\";\n  if (has(\"email\") || has(\"newsletter\")) return \"email\";\n  if (has(\"social\") || has(\"tiktok\") || has(\"instagram\") || has(\"youtube\")) return \"social\";\n\n  return \"other\";\n}\n\nfunction isBlank(v) {\n  return !v || String(v).trim() === \"\";\n}\n\nconst out = [];\n\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  const p = j.partner_raw || {};\n\n  // Detect and DROP the \"existingIds-only\" meta item (happens when Merge=Append)\n  const hasExistingIdsOnly =\n    (Array.isArray(j.existingIds) || Array.isArray(j.existing_ids)) &&\n    Object.keys(p).length === 0 &&\n    isBlank(j.partner_id) &&\n    isBlank(j.partner_name) &&\n    isBlank(j.partner_website) &&\n    isBlank(j.partner_description) &&\n    safeArr(j.partner_promo_methods).length === 0;\n\n  if (hasExistingIdsOnly) {\n    continue; // don't output this as a partner row\n  }\n\n  // Always normalize partner_id FIRST (prefer normalized field, then raw fallbacks)\n  const partner_id = firstNonEmpty(\n    j.partner_id,\n    p.PartnerId, p.PartnerID, p.Id, p.ID,\n    p.MediaPartnerId, p.MediaPartnerID\n  );\n\n  // existingIds should be attached to EACH partner via the Merge node\n  const existingIdsArr = safeArr(j.existingIds || j.existing_ids).map(x => String(x));\n  const existingIds = new Set(existingIdsArr);\n\n  // Normalize core fields\n  const name = firstNonEmpty(j.partner_name, p.Name, p.DisplayName, p.CompanyName);\n  const website = firstNonEmpty(j.partner_website, p.Website, p.Url, p.URL);\n  const country = firstNonEmpty(j.partner_country, p.Country, p.CountryCode, p.LocationCountry);\n\n  const promoMethods =\n    safeArr(j.partner_promo_methods).length ? safeArr(j.partner_promo_methods) :\n    safeArr(p.PromoMethods || p.PromotionalMethods).map(x => {\n      if (typeof x === \"string\") return x;\n      if (x && typeof x === \"object\") return x.Type || x.Name || \"\";\n      return \"\";\n    }).map(x => String(x).trim()).filter(Boolean);\n\n  const description = firstNonEmpty(j.partner_description, p.Description, p.About, p.Summary);\n  const email = firstNonEmpty(j.partner_email, p.Email, p.PrimaryEmail);\n\n  const partner_type = classifyPartnerType(promoMethods, description);\n\n  // Skip logic\n  let skip = false;\n  let skip_reason = \"\";\n\n  if (!partner_id) {\n    skip = true;\n    skip_reason = \"missing_partner_id\";\n  } else if (existingIds.has(String(partner_id))) {\n    skip = true;\n    skip_reason = \"duplicate_partner_id\";\n  }\n\n  // NEW: insufficient_profile_data (name alone doesn't count)\n  // Require at least ONE meaningful scoring signal: website OR description OR email OR promoMethods\n  const hasMeaningfulProfile =\n    !isBlank(website) ||\n    !isBlank(description) ||\n    !isBlank(email) ||\n    promoMethods.length > 0;\n\n  if (!skip && !hasMeaningfulProfile) {\n    skip = true;\n    skip_reason = \"insufficient_profile_data\";\n  }\n\n  const partner_text_for_scoring = [\n    `Name: ${name}`,\n    `Website: ${website}`,\n    `Country: ${country}`,\n    `Partner Type (heuristic): ${partner_type}`,\n    `Email: ${email}`,\n    `Promo methods: ${promoMethods.join(\", \")}`,\n    `Description: ${description}`\n  ]\n    .map(s => String(s || \"\").trim())\n    .filter(Boolean)\n    .join(\"\\n\");\n\n  out.push({\n    json: {\n      ...j,\n      partner_raw: p,\n\n      // enforced normalized fields\n      partner_id,\n      partner_name: name,\n      partner_website: website,\n      partner_country: country,\n      partner_email: email,\n      partner_description: description,\n      partner_promo_methods: promoMethods,\n      partner_type,\n\n      skip,\n      skip_reason: skip ? skip_reason : \"\",\n\n      partner_text_for_scoring\n    }\n  });\n}\n\nreturn out;"
+      },
+      "id": "280842ce-f41c-4025-9e8e-c42af92f4b91",
+      "name": "Normalize + Dedupe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        -304
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $input.first().json;\n\nconst mock = [\n  {\n    PartnerId: \"FF-MOCK-001\",\n    Name: \"Lift & Fuel Fitness Blog\",\n    Website: \"https://liftandfuel.example\",\n    Country: \"US\",\n    Description: \"Fitness + nutrition blog focused on strength training, macro tracking, and meal-prep routines for busy professionals.\",\n    Email: \"partners@liftandfuel.example\",\n    PromoMethods: [\"CONTENT\"]\n  },\n  {\n    PartnerId: \"FF-MOCK-002\",\n    Name: \"MacroLife Tracker Newsletter\",\n    Website: \"https://macrolife.example\",\n    Country: \"US\",\n    Description: \"Weekly email newsletter for macro trackers: high-protein meal ideas, calorie-cut tips, and product recommendations.\",\n    Email: \"collabs@macrolife.example\",\n    PromoMethods: [\"EMAIL\", \"CONTENT\"]\n  },\n  {\n    PartnerId: \"FF-MOCK-003\",\n    Name: \"Meal Prep Monday Community\",\n    Website: \"https://mealprepmonday.example\",\n    Country: \"US\",\n    Description: \"Community hub for meal-prep enthusiasts (recipes, prep plans, grocery lists). Strong focus on weight loss and high-protein eating.\",\n    Email: \"partners@mealprepmonday.example\",\n    PromoMethods: [\"SOCIAL\", \"CONTENT\"]\n  },\n  {\n    PartnerId: \"FF-MOCK-004\",\n    Name: \"Healthy Deals Hub\",\n    Website: \"https://healthydealshub.example\",\n    Country: \"US\",\n    Description: \"Deals/coupons site centered on wellness: meal kits, food delivery promos, supplements, gym memberships, and healthy lifestyle brands.\",\n    Email: \"affiliate@healthydealshub.example\",\n    PromoMethods: [\"COUPON\"]\n  },\n  {\n    PartnerId: \"FF-MOCK-005\",\n    Name: \"Runner’s Recovery Guide\",\n    Website: \"https://runnersrecovery.example\",\n    Country: \"US\",\n    Description: \"Running + endurance training content site. Covers recovery nutrition, calorie needs, and convenient meal options for training blocks.\",\n    Email: \"partnerships@runnersrecovery.example\",\n    PromoMethods: [\"CONTENT\"]\n  },\n  {\n    PartnerId: \"FF-MOCK-006\",\n    Name: \"Keto & Protein Kitchen\",\n    Website: \"https://ketoproteinkitchen.example\",\n    Country: \"US\",\n    Description: \"Recipe site with keto/low-carb and high-protein meal plans. Audience is heavily fitness-focused and subscription-friendly.\",\n    Email: \"brand@ketoproteinkitchen.example\",\n    PromoMethods: [\"CONTENT\", \"SOCIAL\"]\n  },\n  {\n    PartnerId: \"FF-MOCK-007\",\n    Name: \"GymStarter Programs\",\n    Website: \"https://gymstarter.example\",\n    Country: \"US\",\n    Description: \"Beginner-friendly gym programming + habit building. Promotes simple nutrition systems and meal planning for consistency.\",\n    Email: \"partners@gymstarter.example\",\n    PromoMethods: [\"CONTENT\"]\n  },\n  {\n    PartnerId: \"FF-MOCK-008\",\n    Name: \"Corporate Wellness Weekly\",\n    Website: \"https://corporatewellnessweekly.example\",\n    Country: \"US\",\n    Description: \"Newsletter + blog for HR/wellness managers and busy professionals. Covers healthy eating at work and convenient meal options.\",\n    Email: \"sponsors@corporatewellnessweekly.example\",\n    PromoMethods: [\"EMAIL\", \"CONTENT\"]\n  },\n  {\n    PartnerId: \"FF-MOCK-009\",\n    Name: \"Student Budget Fitness\",\n    Website: \"https://studentbudgetfitness.example\",\n    Country: \"US\",\n    Description: \"Budget-friendly fitness content. Some nutrition content, but audience might be more price-sensitive than subscription-ready (good 'needs review' example).\",\n    Email: \"partners@studentbudgetfitness.example\",\n    PromoMethods: [\"CONTENT\", \"SOCIAL\"]\n  },\n  {\n    PartnerId: \"FF-MOCK-010\",\n    Name: \"Global Wellness Coupons (Non-US)\",\n    Website: \"https://globalwellnesscoupons.example\",\n    Country: \"UK\",\n    Description: \"Wellness coupon site, mostly UK/EU audience. Useful to show how geo mismatch becomes a disqualifier for FreshFit (US focus).\",\n    Email: \"affiliates@globalwellnesscoupons.example\",\n    PromoMethods: [\"COUPON\"]\n  },\n  {\n    PartnerId: \"FF-MOCK-011\",\n    Name: \"Fashion Flash Deals (Irrelevant)\",\n    Website: \"https://fashionflashdeals.example\",\n    Country: \"US\",\n    Description: \"Coupons focused on fashion and accessories. No health/fitness categories (good 'NOT_RELEVANT' example).\",\n    Email: \"affiliates@fashionflashdeals.example\",\n    PromoMethods: [\"COUPON\"]\n  },\n  {\n    PartnerId: \"FF-MOCK-012\",\n    Name: \"Unknown Partner (Missing Data)\",\n    Country: \"US\",\n    Description: \"\",\n    PromoMethods: []\n  }\n];\n\nreturn mock.map(p => ({\n  json: {\n    ...base,\n    partner_raw: p\n  }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -128
+      ],
+      "id": "1bd8e112-47b0-44db-a0a7-4262fa540f9e",
+      "name": "MOCK - Partner Feed (Fallback when Impact creds missing)"
+    },
+    {
+      "parameters": {
+        "jsCode": "function extractPartners(body) {\n  if (!body || typeof body !== \"object\") return [];\n\n  // Impact commonly returns: { \"Partners\": [ ... ] }\n  if (Array.isArray(body.Partners)) return body.Partners;\n\n  // Some APIs return: { \"Partners\": { \"Partner\": [ ... ] } }\n  if (body.Partners && Array.isArray(body.Partners.Partner)) return body.Partners.Partner;\n\n  // Your previous fallbacks (keep them)\n  if (Array.isArray(body.MediaPartners)) return body.MediaPartners;\n  if (body.MediaPartners && Array.isArray(body.MediaPartners.MediaPartner)) return body.MediaPartners.MediaPartner;\n  if (Array.isArray(body.Partner)) return body.Partner;\n  if (Array.isArray(body.MediaPartner)) return body.MediaPartner;\n\n  return [];\n}\n\n// Pull config + brief from upstream nodes (names MUST match your workflow nodes)\nconst cfg = $(\"Set Runtime Config\").first()?.json ?? {};\nconst brief = $(\"Set Client Brief\").first()?.json ?? {};\n\nconst out = [];\n\nfor (const item of $input.all()) {\n  // If you ever enable \"Include Response Headers and Status\", the payload becomes item.json.body\n  const body = item.json?.body ?? item.json;\n\n  const partners = extractPartners(body);\n\n  for (const p of partners) {\n    out.push({\n      json: {\n        ...cfg,\n        ...brief,\n        partner_raw: p,\n      },\n    });\n  }\n}\n\nreturn out;"
+      },
+      "id": "2637cae7-b58e-4238-8375-e77e3a02e66b",
+      "name": "Flatten Partners",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -512
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.impact.com/Advertisers/{{$json.impact_account_sid}}/MediaPartners?Page=1&PageSize={{$json.impact_page_size}}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "RelationshipStatus",
+              "value": "={{$json.impact_relationship_status}}"
+            },
+            {
+              "name": "Country",
+              "value": "={{$json.impact_country}}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ \n  $response.body[\"@nextpageuri\"] \n    ? (\n        $response.body[\"@nextpageuri\"].startsWith(\"http\")\n          ? $response.body[\"@nextpageuri\"]\n          : \"https://api.impact.com\" + $response.body[\"@nextpageuri\"]\n      )\n    : \"\" \n}}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body[\"@nextpageuri\"] }}",
+              "limitPagesFetched": true,
+              "maxRequests": "={{$json.max_pages}}",
+              "requestInterval": "={{$json.request_interval_ms}}"
+            }
+          }
+        }
+      },
+      "id": "2182caa6-4386-4d96-9896-cde15a529764",
+      "name": "Impact - List MediaPartners (Paginated)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        896,
+        -496
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "REDACTED",
+          "name": "Impact Cred"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Set Runtime Config').item.json.google_sheet_url }}",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "={{ $('Set Runtime Config').item.json.results_sheet_name }}",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        896,
+        80
+      ],
+      "id": "f6f98764-125d-489a-aab6-968c2a3a27e3",
+      "name": "GS - Read Existing PartnerIds",
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REDACTED",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3bc16f75-5e48-4196-a7af-cf2c98001463",
+              "leftValue": "={{$json.skip}}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "f80756f3-18cb-4670-9452-15fd6589124d",
+              "leftValue": "={{ $json.skip_reason }}",
+              "rightValue": "={{ $json.skip_reason }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1792,
+        -304
+      ],
+      "id": "d7c2ca7f-a7c6-41bf-ada2-2c0f04b1f20d",
+      "name": "IF Skip?",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2016,
+        -208
+      ],
+      "id": "61a02d14-138b-4ce3-b827-3ca1f78935a6",
+      "name": "Loop Over Items"
+    },
+    {
+      "parameters": {
+        "amount": "=1"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3360,
+        -208
+      ],
+      "id": "316196ab-e59b-4cb3-817a-2368145e0f4d",
+      "name": "Wait",
+      "webhookId": "REDACTED-WEBHOOK-ID"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "={{ $('Set Runtime Config').first().json.openai_model }}",
+          "mode": "id"
+        },
+        "responses": {
+          "values": [
+            {
+              "role": "={{ $json.openai_body.messages[0].role }}",
+              "content": "={{ $json.openai_body.messages[0].content }}\n\nIf unknown, return empty string \"\".\nIf none, return empty array [].\nNever return null.\nOutput only valid JSON."
+            },
+            {
+              "role": "={{ $json.openai_body.messages[1].role }}",
+              "content": "=CLIENT_BRIEF:\n{{$json.client_brief}}\n\nPARTNER_PROFILE:\n{{$json.partner_text_for_scoring}}\n\nSCORING_RUBRIC\n{{ $json.scoring_rubric }}\n\nTECHNICAL REQUIREMENTS:-\nBuild an AI evaluation step that assesses each partner's fit for FreshFit. \n \nFor Content/Blog Partners: \n● Does their content focus align with nutrition, food blogging, health and fitness, or health tech? \n● Would their audience plausibly be food bloggers, gym enthusiats, nutritionists, healthcare professionals? \n● Is their geographic focus relevant to US? \n\nFor Coupon/Deal Partners: \n● Do they feature relevant categories (nutrition, food content, restaurants, well-being, green/eco-friendly diet, food processing)? \n● Is their audience that would be health contious and fitness enthusiats who like to spend more on their health & well-being and can become recurring customers? \n● Are they US-focused? \n\nThe Logic: Think of it like this - if FreshFit is the client: \n● ✅ An Food blog, a nutrition, lifestyle & well-being site, or a organic food based deals site = relevant \n● ✅ A health-tech, organic food/restaurants review site covering healthcare content = relevant \n● ⚠ A general lifestyle blog with some auto content = needs review \n● ❌ A fashion coupon site or food blog = not relevant \n\nReturn ONLY valid JSON matching the schema."
+            }
+          ]
+        },
+        "builtInTools": {},
+        "options": {
+          "textFormat": {
+            "textOptions": {
+              "type": "json_schema",
+              "name": "={{ $json.openai_body.response_format.json_schema.name }}",
+              "schema": "{\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"properties\": {\n    \"relevance_score\": {\n      \"type\": \"integer\",\n      \"minimum\": 0,\n      \"maximum\": 100\n    },\n    \"confidence\": {\n      \"type\": \"number\",\n      \"minimum\": 0,\n      \"maximum\": 1\n    },\n    \"relevance_label\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"RELEVANT\",\n        \"NOT_RELEVANT\",\n        \"NEEDS_REVIEW\"\n      ]\n    },\n    \"partner_type\": {\n      \"type\": \"string\"\n    },\n    \"reasoning\": {\n      \"type\": \"string\"\n    },\n    \"match_reasons\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"maxItems\": 6\n    },\n    \"key_match_factors\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"maxItems\": 8\n    },\n    \"red_flags\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"maxItems\": 6\n    },\n    \"tags\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"maxItems\": 10\n    },\n    \"outreach_subject\": {\n      \"type\": \"string\"\n    },\n    \"outreach_opener\": {\n      \"type\": \"string\"\n    }\n  },\n  \"required\": [\n    \"relevance_score\",\n    \"confidence\",\n    \"relevance_label\",\n    \"partner_type\",\n    \"reasoning\",\n    \"match_reasons\",\n    \"key_match_factors\",\n    \"red_flags\",\n    \"tags\",\n    \"outreach_subject\",\n    \"outreach_opener\"\n  ]\n}",
+              "description": "Partner relevance scoring output",
+              "strict": true
+            }
+          },
+          "temperature": "={{ $json.openai_body.temperature }}"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.1,
+      "position": [
+        2464,
+        -288
+      ],
+      "id": "3b23bd00-ecf7-4abf-8129-f6924c759d55",
+      "name": "OpenAI - Score Partner",
+      "notesInFlow": false,
+      "credentials": {
+        "openAiApi": {
+          "id": "REDACTED",
+          "name": "OpenAi Premium"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {}
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        -208
+      ],
+      "id": "810b6518-482d-43ff-ae01-e8dfd1243643",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8cf43292-1e11-4768-840f-249b58080c53",
+              "leftValue": "={{ $('OpenAI - Score Partner').item.json.output[0].content[0].text.relevance_label }}",
+              "rightValue": "RELEVANT",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2912,
+        -384
+      ],
+      "id": "517d5178-347f-43bc-8fc4-e1be49c3660e",
+      "name": "IF Shortlist?"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $('Set Runtime Config').first().json.google_sheet_id }}",
+          "__regex": "https:\\/\\/(?:drive|docs)\\.google\\.com(?:\\/.*|)\\/d\\/([0-9a-zA-Z\\-_]+)(?:\\/.*|)"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Set Runtime Config').first().json.errors_sheet_name }}"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "partner_id": "={{ $json.partner_id }}",
+            "partner_name": "={{ $json.partner_name }}",
+            "partner_website": "={{ $json.partner_website }}",
+            "skip": "={{ $json.skip }}",
+            "skip_reason": "={{ $json.skip_reason }}",
+            "partner_promo_methods": "={{ $json.partner_promo_methods }}",
+            "partner_description": "={{ $json.partner_description }}",
+            "partner_email": "={{ $json.partner_email }}",
+            "partner_country": "={{ $json.partner_country }}",
+            "partner_raw": "={{ $json.partner_raw }}",
+            "existing_ids_count": "={{ $json.existing_ids_count }}",
+            "existingIds": "={{ $json.existingIds }}",
+            "existing_ids": "={{ $json.existing_ids }}",
+            "run_id": "={{ $('Normalize + Dedupe').first().json.run_id }}",
+            "timestamp": "={{$now.toISO()}}",
+            "partner_type": "={{ $json.partner_text_for_scoring }}",
+            "partner_text_for_scoring": "={{ $json.partner_text_for_scoring }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "run_id",
+              "displayName": "run_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_id",
+              "displayName": "partner_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_name",
+              "displayName": "partner_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_website",
+              "displayName": "partner_website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "node",
+              "displayName": "node",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error_message",
+              "displayName": "error_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "raw_payload",
+              "displayName": "raw_payload",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "existing_ids",
+              "displayName": "existing_ids",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "existingIds",
+              "displayName": "existingIds",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "existing_ids_count",
+              "displayName": "existing_ids_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_raw",
+              "displayName": "partner_raw",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_country",
+              "displayName": "partner_country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_email",
+              "displayName": "partner_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_description",
+              "displayName": "partner_description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_promo_methods",
+              "displayName": "partner_promo_methods",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_type",
+              "displayName": "partner_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "skip",
+              "displayName": "skip",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "skip_reason",
+              "displayName": "skip_reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_text_for_scoring",
+              "displayName": "partner_text_for_scoring",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2016,
+        -400
+      ],
+      "id": "41d5e9ec-7fd4-4357-8c85-4b9eb513ca60",
+      "name": "GS - Append Skip Error",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REDACTED",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Collect rows from Google Sheets output.\n// If Sheets outputs 1 empty item (because \"Always Output Data\" is on), we handle it gracefully.\nconst rows = $input.all().map(i => i.json).filter(r => r && typeof r === \"object\");\n\nconst CANDIDATE_KEYS = [\n  \"PartnerId\",\n  \"partner_id\",\n  \"partnerId\",\n  \"impact_partner_id\",\n  \"Impact Partner ID\",\n  \"Partner ID\",\n];\n\nconst ids = [];\n\nfor (const r of rows) {\n  let found = false;\n\n  // Prefer known column names\n  for (const k of CANDIDATE_KEYS) {\n    if (r[k] !== undefined && r[k] !== null && String(r[k]).trim() !== \"\") {\n      ids.push(String(r[k]).trim());\n      found = true;\n      break;\n    }\n  }\n\n  // Fallback: first non-empty primitive value in the row\n  if (!found) {\n    for (const v of Object.values(r)) {\n      if (v !== undefined && v !== null && String(v).trim() !== \"\") {\n        ids.push(String(v).trim());\n        break;\n      }\n    }\n  }\n}\n\nconst unique = [...new Set(ids)];\n\n// Return ONE item (this is what your Merge expects on input2)\nreturn [\n  {\n    json: {\n      existing_ids: unique,\n      existingIds: unique, // keep old name too, in case downstream expects it\n      existing_ids_count: unique.length,\n    },\n  },\n];"
+      },
+      "id": "8342e788-a1d8-4bbf-b34f-a69fef6b0379",
+      "name": "Extract Existing IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const schema = {\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"properties\": {\n    \"relevance_score\": {\n      \"type\": \"integer\",\n      \"minimum\": 0,\n      \"maximum\": 100\n    },\n    \"confidence\": {\n      \"type\": \"number\",\n      \"minimum\": 0,\n      \"maximum\": 1\n    },\n    \"relevance_label\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"RELEVANT\",\n        \"NOT_RELEVANT\",\n        \"NEEDS_REVIEW\"\n      ]\n    },\n    \"partner_type\": {\n      \"type\": \"string\"\n    },\n    \"reasoning\": {\n      \"type\": \"string\"\n    },\n    \"match_reasons\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"maxItems\": 6\n    },\n    \"key_match_factors\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"maxItems\": 8\n    },\n    \"red_flags\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"maxItems\": 6\n    },\n    \"tags\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"maxItems\": 10\n    },\n    \"outreach_subject\": {\n      \"type\": \"string\"\n    },\n    \"outreach_opener\": {\n      \"type\": \"string\"\n    }\n  },\n  \"required\": [\n    \"relevance_score\",\n    \"confidence\",\n    \"relevance_label\",\n    \"partner_type\",\n    \"reasoning\",\n    \"match_reasons\",\n    \"key_match_factors\",\n    \"red_flags\",\n    \"tags\",\n    \"outreach_subject\",\n    \"outreach_opener\"\n  ]\n};\n\nconst body = {\n  model: $json.openai_model,\n  temperature: 0.2,\n  messages: [\n    {\n      role: 'system',\n      content: `You are scoring affiliate/partner profiles for relevance to a client brief.\n\nSCORING RUBRIC:\n${ $json.scoring_rubric }\n\nOUTPUT RULES (VERY IMPORTANT):\n- Output MUST be valid JSON only (no markdown).\n- You MUST return every required field in the schema.\n- Never return null. If unknown, return empty string \"\".\n- If none, return empty array [].\n- Keep arrays within maxItems limits.`\n    },\n    {\n      role: 'user',\n      content: `CLIENT_BRIEF:\n${ $json.client_brief }\n\nPARTNER_PROFILE:\n${ $json.partner_text_for_scoring }\n\nReturn ONLY valid JSON matching the schema.`\n    }\n  ],\n  response_format: {\n    type: 'json_schema',\n    json_schema: {\n      name: 'partner_relevance',\n      strict: true,\n      schema\n    }\n  }\n};\n\nreturn [{ json: { ...$json, openai_body: body } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        -288
+      ],
+      "id": "7e79e81b-3802-4344-b5ce-0e21b26115b0",
+      "name": "Build OpenAI Prompt Payload"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $('Set Runtime Config').first().json.google_sheet_id }}",
+          "__regex": "https:\\/\\/(?:drive|docs)\\.google\\.com(?:\\/.*|)\\/d\\/([0-9a-zA-Z\\-_]+)(?:\\/.*|)"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Set Runtime Config').first().json.errors_sheet_name }}"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {
+            "run_id": "={{ $json.run_id }}",
+            "timestamp": "={{ $now }}",
+            "partner_id": "={{ $json.partner_raw.PartnerId }}",
+            "partner_name": "={{ $json.partner_raw.Name }}",
+            "partner_website": "={{ $json.partner_raw.Website }}",
+            "node": "OpenAI - Score Partner",
+            "error_message": "={{$json.ai_error_message}}",
+            "raw_payload": "={{ JSON.stringify($json.openai_body || {}, null, 0) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "run_id",
+              "displayName": "run_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "partner_id",
+              "displayName": "partner_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "partner_name",
+              "displayName": "partner_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "partner_website",
+              "displayName": "partner_website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "node",
+              "displayName": "node",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error_message",
+              "displayName": "error_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "raw_payload",
+              "displayName": "raw_payload",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "existing_ids",
+              "displayName": "existing_ids",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "existingIds",
+              "displayName": "existingIds",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "existing_ids_count",
+              "displayName": "existing_ids_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_raw",
+              "displayName": "partner_raw",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_country",
+              "displayName": "partner_country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_email",
+              "displayName": "partner_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_description",
+              "displayName": "partner_description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_promo_methods",
+              "displayName": "partner_promo_methods",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_type",
+              "displayName": "partner_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "skip",
+              "displayName": "skip",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "skip_reason",
+              "displayName": "skip_reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_text_for_scoring",
+              "displayName": "partner_text_for_scoring",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3136,
+        -144
+      ],
+      "id": "1249b08d-ccc9-4c1a-8528-edf85ecbd758",
+      "name": "GS - Append AI Error",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REDACTED",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $('Set Runtime Config').first().json.google_sheet_id }}",
+          "__regex": "https:\\/\\/(?:drive|docs)\\.google\\.com(?:\\/.*|)\\/d\\/([0-9a-zA-Z\\-_]+)(?:\\/.*|)"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Set Runtime Config').first().json.shortlist_sheet_name }}"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "partner_id": "={{ $('Build OpenAI Prompt Payload').item.json.partner_id }}",
+            "run_id": "={{ $('Build OpenAI Prompt Payload').item.json.run_id }}",
+            "timestamp": "={{$now.toISO()}}",
+            "partner_name": "={{ $('Build OpenAI Prompt Payload').item.json.partner_name }}",
+            "model": "={{ $('Build OpenAI Prompt Payload').item.json.openai_model }}",
+            "relevance_score": "={{ $json.output[0].content[0].text.relevance_score }}",
+            "relevance_label": "={{ $json.output[0].content[0].text.relevance_label }}",
+            "partner_type": "={{ $json.output[0].content[0].text.partner_type }}",
+            "website": "={{ $('Build OpenAI Prompt Payload').item.json.partner_website }}",
+            "country": "={{ $('Build OpenAI Prompt Payload').item.json.partner_country }}",
+            "email": "={{ $('Build OpenAI Prompt Payload').item.json.partner_email }}",
+            "key_match_factors": "={{ $json.output[0].content[0].text.key_match_factors }}",
+            "reasoning": "={{ $json.output[0].content[0].text.reasoning }}",
+            "outreach_subject": "={{ $json.output[0].content[0].text.outreach_subject }}",
+            "outreach_opener": "={{ $json.output[0].content[0].text.outreach_opener }}",
+            "output": "={{ $json.output[0] }}"
+          },
+          "matchingColumns": [
+            "partner_id"
+          ],
+          "schema": [
+            {
+              "id": "run_id",
+              "displayName": "run_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_id",
+              "displayName": "partner_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_name",
+              "displayName": "partner_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "model",
+              "displayName": "model",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "relevance_score",
+              "displayName": "relevance_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "reasoning",
+              "displayName": "reasoning",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "key_match_factors",
+              "displayName": "key_match_factors",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "country",
+              "displayName": "country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "website",
+              "displayName": "website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_type",
+              "displayName": "partner_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "relevance_label",
+              "displayName": "relevance_label",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "outreach_subject",
+              "displayName": "outreach_subject",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "outreach_opener",
+              "displayName": "outreach_opener",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "output",
+              "displayName": "output",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3136,
+        -448
+      ],
+      "id": "ec50364a-7e95-45f2-a450-fc1c32c0ce3f",
+      "name": "GS - Append Shortlist",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REDACTED",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $('Set Runtime Config').first().json.google_sheet_id }}",
+          "__regex": "https:\\/\\/(?:drive|docs)\\.google\\.com(?:\\/.*|)\\/d\\/([0-9a-zA-Z\\-_]+)(?:\\/.*|)"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Set Runtime Config').first().json.results_sheet_name }}"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "partner_id"
+          ],
+          "schema": [
+            {
+              "id": "run_id",
+              "displayName": "run_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_id",
+              "displayName": "partner_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_name",
+              "displayName": "partner_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "partner_type",
+              "displayName": "partner_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "website",
+              "displayName": "website",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "country",
+              "displayName": "country",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "relevance_score",
+              "displayName": "relevance_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "relevance_label",
+              "displayName": "relevance_label",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "reasoning",
+              "displayName": "reasoning",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "key_match_factors",
+              "displayName": "key_match_factors",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "model",
+              "displayName": "model",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "output",
+              "displayName": "output",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2688,
+        -384
+      ],
+      "id": "6eba89e7-df57-4d41-ba8f-f7a3a94790f7",
+      "name": "GS - Append Results",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REDACTED",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0d4ae54d-0789-40bc-94d8-dd68ef78dec3",
+              "leftValue": "={{$json.run_mode}}",
+              "rightValue": "IMPACT",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            },
+            {
+              "id": "c0d8516b-bdb1-4093-b350-a19da8bd2e25",
+              "leftValue": "={{ $('Set Runtime Config').item.json.impact_account_sid }}",
+              "rightValue": "REVIEWER_TO_FILL",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            },
+            {
+              "id": "0b3f41eb-1871-42ed-9b9c-d73fa3534966",
+              "leftValue": "={{ $('Set Runtime Config').item.json.impact_account_sid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        672,
+        -400
+      ],
+      "id": "8c8ff063-21e9-4c3d-a575-4fb161e7f2d1",
+      "name": "IF Impact?"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $('Set Runtime Config').item.json.google_sheet_url }}",
+          "__regex": "https:\\/\\/(?:drive|docs)\\.google\\.com(?:\\/.*|)\\/d\\/([0-9a-zA-Z\\-_]+)(?:\\/.*|)"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Set Runtime Config').item.json.results_sheet_name }}"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1344,
+        -96
+      ],
+      "id": "28d436a0-90d4-4878-9f72-9925a48b77cb",
+      "name": "GS - Append Auth Error",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REDACTED",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $json || {};\nconst err = j.error || {};\nconst msg =\n  err.message ||\n  j.message ||\n  j.errorMessage ||\n  (typeof j === \"string\" ? j : JSON.stringify(j));\n\nconst status =\n  err.statusCode ||\n  j.statusCode ||\n  err.httpCode ||\n  (() => {\n    const m = String(msg).match(/\\b(\\d{3})\\b/);\n    return m ? Number(m[1]) : \"\";\n  })();\n\nlet error_type = \"IMPACT_HTTP_ERROR\";\nif (status === 401 || status === 403) error_type = \"IMPACT_AUTH\";\nelse if (status === 429) error_type = \"IMPACT_RATE_LIMIT\";\nelse if (/ETIMEDOUT|ENOTFOUND|ECONNRESET|ECONNREFUSED|EAI_AGAIN/i.test(String(msg)))\n  error_type = \"IMPACT_NETWORK\";\n\nconst hint =\n  error_type === \"IMPACT_AUTH\"\n    ? \"Impact API authentication failed (401/403). Reviewer must set correct Basic Auth (Account SID + Auth Token) in the Impact credential.\"\n    : error_type === \"IMPACT_RATE_LIMIT\"\n    ? \"Impact throttled the request (429). Increase request_interval_ms and/or keep Retry On Fail enabled.\"\n    : error_type === \"IMPACT_NETWORK\"\n    ? \"Network/timeout error. Keep Retry On Fail enabled and increase timeout if needed.\"\n    : \"Unexpected HTTP error from Impact.\";\n\nreturn [\n  {\n    json: {\n      ...j,\n      timestamp: new Date().toISOString(),\n      error_stage: \"impact_list_partners\",\n      error_type,\n      status_code: status,\n      error_message: String(msg),\n      error_hint: hint,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -320
+      ],
+      "id": "9fd54fa2-8f62-43d8-a3b1-c36f84b9a85f",
+      "name": "Impact Error Normalizer"
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ $json.error_type + \": \" + $json.error_message }}"
+      },
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1568,
+        -96
+      ],
+      "id": "dd1084ba-d934-4343-bdac-813c282ee0e1",
+      "name": "Stop and Error"
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $json || {};\nconst msg =\n  j.error?.message ||\n  j.error ||\n  j.message ||\n  j.errorMessage ||\n  JSON.stringify(j);\n\nreturn [{\n  json: {\n    ...j,\n    timestamp: new Date().toISOString(),\n    error_stage: \"openai_score_partner\",\n    error_type: \"OPENAI_ERROR\",\n    error_message: String(msg),\n    error_hint: \"OpenAI call failed. Check model/schema/prompt, or retry/backoff.\",\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2912,
+        -144
+      ],
+      "id": "70e0a937-9c67-42d3-ae41-fc9d4f2d94cf",
+      "name": "AI Error Normalizer"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set Runtime Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Runtime Config": {
+      "main": [
+        [
+          {
+            "node": "Set Client Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Client Brief": {
+      "main": [
+        [
+          {
+            "node": "IF Impact?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "GS - Read Existing PartnerIds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Existing IDs to Each Partner": {
+      "main": [
+        [
+          {
+            "node": "Normalize + Dedupe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MOCK - Partner Feed (Fallback when Impact creds missing)": {
+      "main": [
+        [
+          {
+            "node": "Attach Existing IDs to Each Partner",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Flatten Partners": {
+      "main": [
+        [
+          {
+            "node": "Attach Existing IDs to Each Partner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Impact - List MediaPartners (Paginated)": {
+      "main": [
+        [
+          {
+            "node": "Flatten Partners",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Impact Error Normalizer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GS - Read Existing PartnerIds": {
+      "main": [
+        [
+          {
+            "node": "Extract Existing IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize + Dedupe": {
+      "main": [
+        [
+          {
+            "node": "IF Skip?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Skip?": {
+      "main": [
+        [
+          {
+            "node": "GS - Append Skip Error",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Build OpenAI Prompt Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI - Score Partner": {
+      "main": [
+        [
+          {
+            "node": "GS - Append Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Error Normalizer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set Runtime Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Shortlist?": {
+      "main": [
+        [
+          {
+            "node": "GS - Append Shortlist",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Existing IDs": {
+      "main": [
+        [
+          {
+            "node": "Attach Existing IDs to Each Partner",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Build OpenAI Prompt Payload": {
+      "main": [
+        [
+          {
+            "node": "OpenAI - Score Partner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GS - Append AI Error": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GS - Append Shortlist": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GS - Append Results": {
+      "main": [
+        [
+          {
+            "node": "IF Shortlist?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Impact?": {
+      "main": [
+        [
+          {
+            "node": "Impact - List MediaPartners (Paginated)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "MOCK - Partner Feed (Fallback when Impact creds missing)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Impact Error Normalizer": {
+      "main": [
+        [
+          {
+            "node": "GS - Append Auth Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GS - Append Auth Error": {
+      "main": [
+        [
+          {
+            "node": "Stop and Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Error Normalizer": {
+      "main": [
+        [
+          {
+            "node": "GS - Append AI Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "VwstnHFuAVFUvOjE",
+  "tags": []
+}
