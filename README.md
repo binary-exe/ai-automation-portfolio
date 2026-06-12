@@ -64,6 +64,7 @@ When a use case justifies going past workflow automation to a full custom system
 - **[JobiQueue](https://jobiqueue.com)** — ✅ **live** AI job-aggregation platform built solo end-to-end: Next.js + FastAPI + Supabase + GPT-4, aggregating 25+ sources and tens of thousands of jobs, with AI ranking and a published Chrome extension. *A deployed AI product with users.* → [`jobscoutai`](https://github.com/binary-exe/jobscoutai)
 - **RevOps Autopilot** — multi-tenant HubSpot SaaS on GCP (NestJS + Next.js + worker; Cloud Run / Tasks / SQL / Scheduler; **Terraform IaC**; OAuth, webhook validation, routing engine, audit logs). *Built; not currently deployed (runs on paid GCP).* → [`revops-autopilot-mvp`](https://github.com/binary-exe/revops-autopilot-mvp)
 - **PR-Pilot** — Chrome MV3 extension on **Chrome built-in AI / Gemini Nano** (Summarizer, Prompt, Translator, Proofreader, Rewriter) with schema-validated output and a Firebase AI Logic fallback. *In development.* → [`pr-pilot`](https://github.com/binary-exe/pr-pilot)
+- **LangMeet.AI** — real-time **multilingual video calling** built solo: live speech-to-text (Whisper) + on-the-fly translation (Google Translate) over WebRTC / LiveKit, on GCP. *MVP; the hosted demo is currently offline — the full build is on GitHub.* → [`LangMeet`](https://github.com/binary-exe/LangMeet)
 
 Plus 3 years keeping a live European SaaS (hoteliga.com) reliable — Azure, networking, monitoring, incident response. Reliability is a habit, not a buzzword.
 
